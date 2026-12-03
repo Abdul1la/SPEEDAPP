@@ -2,6 +2,11 @@ import 'dart:math' as math;
 
 const double _earthRadius = 6371000.0; // meters
 
+/// Duhok city centre: where the map starts before the first GPS fix, and
+/// where search looks first while there is none.
+const double homeLat = 36.8669;
+const double homeLng = 42.9885;
+
 double _rad(double deg) => deg * math.pi / 180.0;
 double _deg(double rad) => rad * 180.0 / math.pi;
 

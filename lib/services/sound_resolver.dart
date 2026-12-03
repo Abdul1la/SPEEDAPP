@@ -66,7 +66,8 @@ class ResolvedSound {
 }
 
 /// Picks the sound for a warning, most specific first:
-///  1. the point's own sound ([own]),
+///  1. the point's own sound: its file ([own]), else its built-in sound
+///     ([ownTone]: a [WarningTone] key, or [phoneVoiceTone]),
 ///  2. your sound for each slot in [slots] (e.g. camera_300, then camera),
 ///  3. a built-in recording for each slot,
 ///  4. the built-in sound chosen in Settings ([tone]),
@@ -77,6 +78,7 @@ class ResolvedSound {
 ResolvedSound resolveSound({
   required List<String> slots,
   CustomSound? own,
+  String? ownTone,
   required Map<String, CustomSound> userSounds,
   required bool Function(CustomSound sound) fileExists,
   required String? Function(String slot) assetFor,
@@ -84,6 +86,12 @@ ResolvedSound resolveSound({
 }) {
   if (own != null && fileExists(own)) {
     return ResolvedSound(SoundOrigin.point, custom: own);
+  }
+  if (ownTone == phoneVoiceTone) {
+    return const ResolvedSound(SoundOrigin.phoneVoice);
+  }
+  if (WarningTone.fromKey(ownTone) case final t?) {
+    return ResolvedSound(SoundOrigin.tone, asset: t.asset, tone: t);
   }
   for (final slot in slots) {
     final s = userSounds[slot];

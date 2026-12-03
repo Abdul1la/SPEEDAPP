@@ -53,7 +53,7 @@ SRC="build/app/outputs/flutter-apk/app-release.apk"
 
 VERSION="$(grep '^version:' pubspec.yaml | awk '{print $2}')"
 VERSION="${VERSION/+/-build}"
-NAME="SpeedAlert-v${VERSION}-live-$(date '+%Y%m%d-%H%M').apk"
+NAME="AbdullahBYD-v${VERSION}-live-$(date '+%Y%m%d-%H%M').apk"
 mkdir -p "$OUT_DIR"
 cp "$SRC" "$OUT_DIR/$NAME" || fail "Could not copy the APK."
 

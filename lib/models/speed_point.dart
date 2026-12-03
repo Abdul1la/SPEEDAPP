@@ -1,4 +1,5 @@
 import 'custom_sound.dart';
+import 'warning_tone.dart';
 
 /// A place on the road the driver should be warned about.
 enum PointType {
@@ -37,6 +38,7 @@ class SpeedPoint {
     this.direction,
     this.note,
     this.sound,
+    this.tone,
     this.repeat,
     this.remoteId,
     this.shared = true,
@@ -53,7 +55,7 @@ class SpeedPoint {
   });
 
   /// Builds a point from the server's JSON. [local] is this phone's copy, whose
-  /// phone-only fields (id, sound, repeat) are kept.
+  /// phone-only fields (id, sound, tone, repeat) are kept.
   factory SpeedPoint.fromServer(
     Map<String, dynamic> json, {
     SpeedPoint? local,
@@ -69,6 +71,7 @@ class SpeedPoint {
       direction: (json['direction'] as num?)?.toDouble(),
       note: json['note'] as String?,
       sound: local?.sound,
+      tone: local?.tone,
       repeat: local?.repeat,
       remoteId: remoteId,
       shared: json['visibility'] != 'private',
@@ -100,6 +103,11 @@ class SpeedPoint {
 
   /// This point's own warning sound. Null uses the sound from Settings.
   final CustomSound? sound;
+
+  /// This point's own built-in sound: a [WarningTone] key, or
+  /// [phoneVoiceTone] for the phone voice only. Null uses Settings. Used
+  /// when [sound] is not set. Like [sound], only on this phone.
+  final String? tone;
 
   /// How many times this point's warning plays. Null uses Settings.
   final int? repeat;
@@ -157,6 +165,7 @@ class SpeedPoint {
     double? Function()? direction,
     String? Function()? note,
     CustomSound? Function()? sound,
+    String? Function()? tone,
     int? Function()? repeat,
     String? Function()? remoteId,
     bool? shared,
@@ -176,6 +185,7 @@ class SpeedPoint {
       direction: direction != null ? direction() : this.direction,
       note: note != null ? note() : this.note,
       sound: sound != null ? sound() : this.sound,
+      tone: tone != null ? tone() : this.tone,
       repeat: repeat != null ? repeat() : this.repeat,
       remoteId: remoteId != null ? remoteId() : this.remoteId,
       shared: shared ?? this.shared,
@@ -201,6 +211,7 @@ class SpeedPoint {
     direction: direction,
     note: note,
     sound: sound,
+    tone: tone,
     repeat: repeat,
     remoteId: remoteId,
     shared: shared,
@@ -227,6 +238,7 @@ class SpeedPoint {
     direction: direction,
     note: note,
     sound: sound,
+    tone: tone,
     repeat: repeat,
     shared: shared,
     dirty: true,
@@ -265,6 +277,7 @@ class SpeedPoint {
     if (direction != null) 'dir': direction,
     if (note != null && note!.isNotEmpty) 'note': note,
     if (sound != null) 'sound': sound!.toJson(),
+    if (tone != null) 'tone': tone,
     if (repeat != null) 'repeat': repeat,
     if (remoteId != null) 'rid': remoteId,
     if (!shared) 'shared': false,
@@ -296,6 +309,12 @@ class SpeedPoint {
       direction: (json['dir'] as num?)?.toDouble(),
       note: json['note'] as String?,
       sound: CustomSound.fromJson(json['sound']),
+      tone: switch (json['tone']) {
+        final String t
+            when t == phoneVoiceTone || WarningTone.fromKey(t) != null =>
+          t,
+        _ => null,
+      },
       repeat: (json['repeat'] as num?)?.round().clamp(1, maxRepeat),
       remoteId: json['rid'] as String?,
       shared: json['shared'] != false,

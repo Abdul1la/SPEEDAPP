@@ -5,7 +5,8 @@ import '../models/speed_point.dart';
 /// Design system for Speed Alert.
 ///
 /// Modern iOS-style look: a full-screen map with floating frosted-glass
-/// capsules (no drop shadows), Apple system colors, grouped sheets
+/// capsules (soft shadows lift them off the map), Apple system colors,
+/// grouped sheets
 /// (white cards on a grey background), big glanceable numbers. Color is
 /// used only for meaning: red = camera / danger, orange = speed bump,
 /// blue = something you can tap.
@@ -88,7 +89,7 @@ class Palette extends ThemeExtension<Palette> {
     surface: Color(0xFFFFFFFF),
     surfaceAlt: Color(0xFFF2F2F7),
     border: Color(0xFFE5E5EA),
-    glass: Color(0xD6FFFFFF),
+    glass: Color(0xEBFFFFFF),
     glassBorder: Color(0x1A000000),
     fill: Color(0x1F767680),
     thumb: Color(0xFFFFFFFF),
@@ -113,7 +114,7 @@ class Palette extends ThemeExtension<Palette> {
     surface: Color(0xFF1C1C1E),
     surfaceAlt: Color(0xFF2C2C2E),
     border: Color(0xFF38383A),
-    glass: Color(0xCC1C1C1E),
+    glass: Color(0xE61C1C1E),
     glassBorder: Color(0x26FFFFFF),
     fill: Color(0x3D767680),
     thumb: Color(0xFF636366),

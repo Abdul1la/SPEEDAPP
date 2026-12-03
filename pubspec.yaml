@@ -54,6 +54,8 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+  # A fake Google Map, so tests can open the map screen.
+  google_maps_flutter_platform_interface: ^2.17.0
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -73,6 +75,8 @@ flutter:
     - assets/sounds/tones/
     # The driver's car on the map (made by tool/render_car.py).
     - assets/images/
+    # Pictures for kinds of places in search (Fluent Emoji, MIT License).
+    - assets/images/places/
 
   # App font: Inter (SIL Open Font License, see assets/fonts/OFL-Inter.txt)
   fonts:

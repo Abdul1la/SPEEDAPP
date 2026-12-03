@@ -80,6 +80,20 @@ class Storage {
     ),
   );
 
+  static const _hiddenKey = 'hidden_points_v1';
+
+  /// Server ids of other drivers' points the driver removed from their map.
+  Future<Set<String>> loadHidden() async {
+    try {
+      return {...?await _prefs.getStringList(_hiddenKey)};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> saveHidden(Set<String> ids) =>
+      _prefs.setStringList(_hiddenKey, ids.toList());
+
   static const _recentPlacesKey = 'recent_places_v1';
 
   /// Places picked in search lately, newest first.

@@ -455,9 +455,11 @@ class SyncService extends ChangeNotifier {
       );
       await host.setCommunity([
         ...community,
-        SpeedPoint.fromServer(
-          server,
-        ).copyWith(sound: () => local.sound, repeat: () => local.repeat),
+        SpeedPoint.fromServer(server).copyWith(
+          sound: () => local.sound,
+          tone: () => local.tone,
+          repeat: () => local.repeat,
+        ),
       ]);
       return;
     }

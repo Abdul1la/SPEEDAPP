@@ -5,15 +5,28 @@ import 'app_controller.dart';
 import 'map/map_styles.dart';
 import 'screens/map_screen.dart';
 import 'theme/app_theme.dart';
+import 'utils/layout.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  // The driving screen is laid out for a phone held upright (or mounted
-  // upright in the car).
-  SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  // Phones stay upright (held, or mounted upright in the car). Tablets turn
+  // any way: the screens adapt to the window (see Layout).
+  if (!Layout.isTablet(_screenSize())) {
+    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  }
   final app = AppController();
   runApp(SpeedAlertApp(app: app));
   app.init();
+}
+
+/// The device's whole screen in logical pixels (not the app's window, which
+/// can be narrow in iPad split view).
+Size _screenSize() {
+  final view = WidgetsBinding.instance.platformDispatcher.views.first;
+  final display = view.display;
+  return display.size.isEmpty
+      ? view.physicalSize / view.devicePixelRatio
+      : display.size / display.devicePixelRatio;
 }
 
 class SpeedAlertApp extends StatefulWidget {
@@ -54,7 +67,7 @@ class _SpeedAlertAppState extends State<SpeedAlertApp> {
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: _mode,
       builder: (context, mode, _) => MaterialApp(
-        title: 'Speed Alert',
+        title: 'Abdullah BYD',
         debugShowCheckedModeBanner: false,
         themeMode: mode,
         theme: buildAppTheme(Brightness.light),

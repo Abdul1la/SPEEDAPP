@@ -9,6 +9,8 @@ import 'package:new_project/app_controller.dart';
 import 'package:new_project/models/app_settings.dart';
 import 'package:new_project/models/route_plan.dart';
 import 'package:new_project/models/speed_point.dart';
+import 'package:new_project/models/suggested_cities.dart';
+import 'package:new_project/screens/route_details_screen.dart';
 import 'package:new_project/screens/search_screen.dart';
 import 'package:new_project/services/alert_engine.dart';
 import 'package:new_project/services/api_client.dart';
@@ -234,6 +236,25 @@ http.Client fakeBackend({int routesStatus = 200}) =>
       return http.Response('{}', 404);
     });
 
+/// The route panel at the bottom of a screen, as the map screen shows it.
+Widget _routePanel(
+  AppController app, {
+  VoidCallback? onStart,
+  VoidCallback? onClose,
+}) => MaterialApp(
+  theme: buildAppTheme(),
+  home: Scaffold(
+    body: Align(
+      alignment: Alignment.bottomCenter,
+      child: RoutePanel(
+        app: app,
+        onStart: onStart ?? () {},
+        onClose: onClose ?? () {},
+      ),
+    ),
+  ),
+);
+
 AppController appWith(http.Client client, [Storage? storage]) => AppController(
   storage: storage ?? _MemoryStorage(),
   api: ApiClient(baseUrl: 'http://test', client: client),
@@ -360,6 +381,12 @@ void main() {
     );
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
+    // The tip, below the suggested cities.
+    await tester.scrollUntilVisible(
+      find.textContaining('Type a city'),
+      300,
+      scrollable: find.byType(Scrollable).last,
+    );
     expect(find.textContaining('Type a city'), findsOneWidget);
 
     await tester.enterText(find.byType(TextField), 'duh');
@@ -373,6 +400,113 @@ void main() {
     await tester.pumpAndSettle();
     expect(picked?.name, 'Duhok');
     expect(storage.recent.single.name, 'Duhok');
+  });
+
+  test('suggested cities: nearest first, then the main ones far away', () {
+    final fromDuhok = suggestedCities(homeLat, homeLng);
+    final nearby = fromDuhok.nearby.map((p) => p.name).toList();
+    final main = fromDuhok.main.map((p) => p.name).toList();
+    // Not the city I am in.
+    expect([...nearby, ...main], isNot(contains('Duhok')));
+    expect(nearby, hasLength(5));
+    expect(nearby.first, 'Semel');
+    for (final c in fromDuhok.nearby) {
+      expect(distanceMeters(homeLat, homeLng, c.lat, c.lng), lessThan(150000));
+    }
+    // Far away too, nearest first, and no city twice.
+    expect(main, containsAll(['Erbil', 'Baghdad', 'Basra']));
+    expect(main.last, 'Basra');
+    expect(main.toSet().intersection(nearby.toSet()), isEmpty);
+    expect(fromDuhok.nearby.first.kind, 'town');
+    expect(fromDuhok.main.first.located, isTrue);
+
+    // From Baghdad: Duhok is suggested, Baghdad is not.
+    final fromBaghdad = suggestedCities(33.31, 44.39);
+    final all = [...fromBaghdad.nearby, ...fromBaghdad.main].map((p) => p.name);
+    expect(all, contains('Duhok'));
+    expect(all, isNot(contains('Baghdad')));
+  });
+
+  testWidgets('search: before typing, cities and kinds of places', (
+    tester,
+  ) async {
+    final storage = _MemoryStorage();
+    final app = appWith(fakeBackend(), storage);
+    Place? picked;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async => picked = await Navigator.push<Place>(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => SearchScreen(app: app, storage: storage),
+                ),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    // No GPS yet: cities around Duhok.
+    expect(find.text('Nearby cities'), findsOneWidget);
+    expect(find.text('Semel'), findsOneWidget);
+    expect(find.text('Recent'), findsNothing);
+
+    // A kind of place searches it.
+    await tester.tap(find.text('Fuel'));
+    await tester.pump(const Duration(milliseconds: 400)); // debounce
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'fuel'), findsOneWidget);
+    expect(find.text('Nearby cities'), findsNothing);
+    expect(find.text('Duhok'), findsOneWidget); // the fake's result
+
+    // Back to empty: pick a suggested city; it becomes a recent place.
+    await tester.tap(find.byTooltip('Clear'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Semel'));
+    await tester.pumpAndSettle();
+    expect(picked?.name, 'Semel');
+    expect((picked!.lat, picked!.lng), (36.8569, 42.8473));
+    expect(storage.recent.single.name, 'Semel');
+  });
+
+  testWidgets('search: small phone, big text: nothing is cut off', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.6)),
+          child: child!,
+        ),
+        home: SearchScreen(
+          app: appWith(fakeBackend()),
+          storage: _MemoryStorage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.fling(
+      find.byType(Scrollable).last,
+      const Offset(0, -3000),
+      3000,
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('Type a city'), findsOneWidget);
   });
 
   testWidgets('search: a Google result is looked up when picked', (
@@ -464,22 +598,8 @@ void main() {
     final app = appWith(fakeBackend());
     app.debugGpsFix(at((duhok.lat, duhok.lng)));
     await tester.runAsync(() => app.planRoute(erbil));
-    bool? started;
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(),
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              onPressed: () async =>
-                  started = await showRouteOptions(context, app),
-              child: const Text('open'),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('open'));
+    var started = false;
+    await tester.pumpWidget(_routePanel(app, onStart: () => started = true));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text('To Erbil'), findsOneWidget);
@@ -528,24 +648,10 @@ void main() {
     final app = appWith(fakeBackend());
     app.debugGpsFix(at((duhok.lat, duhok.lng)));
     await tester.runAsync(() => app.planRoute(erbil));
-    bool? started;
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(),
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              onPressed: () async =>
-                  started = await showRouteOptions(context, app),
-              child: const Text('open'),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('open'));
+    var started = false;
+    await tester.pumpWidget(_routePanel(app, onStart: () => started = true));
     await tester.pumpAndSettle();
-    // The sheet says what the place is and how far.
+    // The panel says what the place is and how far.
     expect(find.text('City · Iraq · 2.0 km away · 2 ways'), findsOneWidget);
 
     // The Details button on the card of the way via [road].
@@ -593,11 +699,164 @@ void main() {
     expect(find.text('Head north on Zakho Road'), findsOneWidget);
     expect(find.text('then 2.0 km'), findsOneWidget);
 
-    // Start from the details page: both pages close, route starts.
+    // Start from the details page: it closes and the route starts (the map
+    // screen then closes the panel).
     await tester.tap(find.text('Start this route'));
     await tester.pumpAndSettle();
     expect(started, isTrue);
-    expect(find.text('To Erbil'), findsNothing);
+    expect(find.text('Start this route'), findsNothing);
+  });
+
+  testWidgets('13-inch iPad: search and route pages keep a readable width', (
+    tester,
+  ) async {
+    // iPad 13", held across.
+    tester.view.physicalSize = const Size(1376, 1032) * 2;
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.reset);
+    final app = appWith(fakeBackend());
+    app.debugGpsFix(at((duhok.lat, duhok.lng)));
+    await tester.runAsync(() => app.planRoute(erbil));
+
+    // Search: the bar and the suggestions in the middle, 640 wide at most.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: SearchScreen(app: app, storage: _MemoryStorage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getSize(find.byType(TextField)).width,
+      lessThanOrEqualTo(640),
+    );
+    await tester.scrollUntilVisible(
+      find.text('Semel'),
+      300,
+      scrollable: find.byType(Scrollable).last,
+    );
+    final cities = tester.getRect(
+      find.ancestor(of: find.text('Semel'), matching: find.byType(AppCard)),
+    );
+    expect(cities.width, lessThanOrEqualTo(640));
+    expect(cities.center.dx, closeTo(1376 / 2, 1));
+
+    // Route details: cards and the Start button in the middle too.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: RouteDetailsScreen(app: app, index: 0),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final card = tester.getRect(find.byType(AppCard).first);
+    expect(card.width, lessThanOrEqualTo(640));
+    expect(card.center.dx, closeTo(1376 / 2, 1));
+    final start = tester.getRect(
+      find.widgetWithText(FilledButton, 'Start this route'),
+    );
+    expect(start.width, lessThanOrEqualTo(640));
+    expect(start.center.dx, closeTo(1376 / 2, 1));
+  });
+
+  testWidgets('tablet route panel: a floating card that fits its height', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1032, 1376) * 2;
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.reset);
+    final app = appWith(fakeBackend());
+    app.debugGpsFix(at((duhok.lat, duhok.lng)));
+    await tester.runAsync(() => app.planRoute(erbil));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomLeft,
+            child: SizedBox(
+              width: 440,
+              child: RoutePanel(
+                app: app,
+                onStart: () {},
+                onClose: () {},
+                floating: true,
+                maxHeight: 300,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('To Erbil'), findsOneWidget);
+    expect(
+      tester.getSize(find.byType(RoutePanel)).height,
+      lessThanOrEqualTo(300),
+    );
+    // The Start button is always there; the ways scroll above it.
+    expect(find.text('Start'), findsOneWidget);
+  });
+
+  testWidgets('route panel: the map above it moves freely; route kept', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 740) * 3;
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    final app = appWith(fakeBackend());
+    app.debugGpsFix(at((duhok.lat, duhok.lng)));
+    await tester.runAsync(() => app.planRoute(erbil));
+    var closed = false;
+    var mapDrags = 0;
+    // The panel over a stand-in for the map, as on the map screen.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: Stack(
+            children: [
+              Positioned.fill(
+                child: GestureDetector(
+                  key: const Key('map'),
+                  behavior: HitTestBehavior.opaque,
+                  onScaleUpdate: (_) => mapDrags++,
+                ),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: RoutePanel(
+                  app: app,
+                  onStart: () {},
+                  onClose: () => closed = true,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Drag and pinch-like moves on the map: the map gets them, and the
+    // route and its panel stay (a modal sheet used to close and end it).
+    // On the part of the map the panel leaves free (the top).
+    await tester.dragFrom(const Offset(180, 150), const Offset(0, 120));
+    await tester.pumpAndSettle();
+    expect(mapDrags, greaterThan(0));
+    expect(closed, isFalse);
+    expect(app.destination?.name, 'Erbil');
+    expect(find.text('To Erbil'), findsOneWidget);
+
+    // Close: says so (the map screen then ends the route).
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pump();
+    expect(closed, isTrue);
   });
 
   test('durations read naturally', () {

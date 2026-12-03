@@ -63,23 +63,33 @@ flutter build apk --dart-define=API_URL=https://api.yourdomain.com   # release
   Test drive pretends to drive past it (20 km/h over the limit) so you can
   hear all the warnings at home.
 - **Hold and drag a point** → move it. The message that appears has **Undo**.
+- **Search a place** (for example Zakho) → pick a route → **Start**. If you
+  leave the route for 10 seconds while driving, the voice says so and a new
+  route to the same place is found from where you are (back to the road, or
+  a different way). It tries again at most every 30 seconds. Without
+  internet it says that once and keeps the old route on the map.
 - **Settings** → warning distances, "slow down" tolerance, warning sounds,
   mute, appearance (Auto = light by day, dark at night), import/export of
   points.
 
 ### Changing the warning sounds
 In **Settings → Warning sounds**:
-- Tap **Speed camera**, **Speed bump** or **"Slow down"** and pick any sound
-  file (MP3, M4A, WAV…) or a video (only its sound plays). The app keeps its
-  own copy, so it still works if you delete the original.
+- **Default sound for all points:** tap **Speed cameras**, **Speed bumps**,
+  **Police radars** or **"Slow down"** and pick a built-in sound (Chime,
+  Alert, Radar…), the phone voice only, any sound file (MP3, M4A, WAV…) or a
+  video (only its sound plays). Every point of that type plays it. The app
+  keeps its own copy of files, so they still work if you delete the original.
 - **Plays 1×–5×** sets how many times the warning plays in a row.
 - **Different sound for each distance** lets you use, for example, one sound
   at 500 m and another at 100 m.
-- To give **one place** its own sound (one camera only), tap that point on
-  the map → *Warning sound*. It can also have its own repeat count.
+- To give **one camera** its own sound, tap it on the map → *Warning sound*
+  and pick a built-in sound or a file. It can also have its own repeat
+  count. **Own sound for one point** in Settings lists these cameras, to
+  change them or put them back on the default.
 
-Which sound plays: the point's own sound → your sound for that distance →
-your sound for all distances → recordings in `assets/sounds/` → phone voice.
+Which sound plays: the point's own sound (its file, then its built-in sound)
+→ your sound for that distance → your sound for all distances → recordings in
+`assets/sounds/` → the built-in sound from Settings → phone voice.
 Sounds longer than 15 seconds are cut off so the next warning isn't delayed.
 If the phone can't play a file, the app says so when you pick it.
 

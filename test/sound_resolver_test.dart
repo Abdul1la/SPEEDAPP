@@ -11,6 +11,7 @@ const pointOwn = CustomSound(file: 'c.m4a', name: 'Bridge camera.m4a');
 ResolvedSound resolve({
   List<String> slots = const ['camera_300', 'camera'],
   CustomSound? own,
+  String? ownTone,
   Map<String, CustomSound> user = const {},
   Set<String> files = const {'a.mp3', 'b.mp4', 'c.m4a'},
   Set<String> assets = const {},
@@ -18,6 +19,7 @@ ResolvedSound resolve({
 }) => resolveSound(
   slots: slots,
   own: own,
+  ownTone: ownTone,
   userSounds: user,
   fileExists: (s) => files.contains(s.file),
   assetFor: (slot) => assets.contains(slot) ? 'assets/sounds/$slot.mp3' : null,
@@ -121,5 +123,32 @@ void main() {
       expect(formatClipLength(const Duration(seconds: 7)), '0:07');
       expect(formatClipLength(const Duration(seconds: 83)), '1:23');
     });
+  });
+
+  test('a point\'s own built-in sound wins over the sounds from Settings', () {
+    final r = resolve(
+      ownTone: 'alert',
+      user: {'camera': mine},
+      assets: {'camera_300'},
+      tone: WarningTone.chime,
+    );
+    expect(r.origin, SoundOrigin.tone);
+    expect(r.tone, WarningTone.alert);
+  });
+
+  test('a point\'s own file wins over its own built-in sound', () {
+    final r = resolve(own: pointOwn, ownTone: 'alert');
+    expect(r.origin, SoundOrigin.point);
+    expect(r.custom, pointOwn);
+  });
+
+  test('a point can use the phone voice only', () {
+    final r = resolve(ownTone: phoneVoiceTone, tone: WarningTone.chime);
+    expect(r.origin, SoundOrigin.phoneVoice);
+  });
+
+  test('an unknown own sound falls back to Settings', () {
+    final r = resolve(ownTone: 'gone_tone', tone: WarningTone.chime);
+    expect(r.tone, WarningTone.chime);
   });
 }

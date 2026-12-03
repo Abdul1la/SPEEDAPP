@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../app_controller.dart';
 import '../models/custom_sound.dart';
 import '../models/speed_point.dart';
+import '../models/warning_tone.dart';
 import '../services/api_client.dart';
 import '../services/sound_resolver.dart';
 import '../theme/app_theme.dart';
@@ -13,7 +14,14 @@ import 'hud.dart';
 import 'sound_controls.dart';
 import 'ui.dart';
 
-enum PointSheetAction { saved, deleted, testDrive }
+enum PointSheetAction {
+  saved,
+  deleted,
+
+  /// Another driver's point removed from my map only.
+  hidden,
+  testDrive,
+}
 
 class PointSheetResult {
   const PointSheetResult(this.action, this.point);
@@ -87,6 +95,55 @@ Future<PointSheetResult?> showPointEditor(
   );
 }
 
+/// "Same as all speed cameras".
+String sameAsAll(PointType type) => 'Same as all ${type.label.toLowerCase()}s';
+
+/// A point's own sound in a few words, or null when it plays the sound
+/// from Settings.
+String? describePointSound(
+  AppController app, {
+  CustomSound? sound,
+  String? tone,
+}) {
+  if (app.sounds.has(sound)) return describeCustomSound(sound!);
+  if (tone == null) return null;
+  return describeTone(
+    WarningTone.fromKey(tone),
+    speakDistance: app.settings.speakDistance,
+  );
+}
+
+/// The sound picker for one point ([sound] / [tone]: what it has now):
+/// a built-in sound, a file, or back to the sound all points of [type]
+/// play.
+Future<SoundChoice?> choosePointSound(
+  BuildContext context,
+  AppController app, {
+  required PointType type,
+  CustomSound? sound,
+  String? tone,
+}) {
+  final ownTone = app.sounds.has(sound) ? null : tone;
+  final first = app.settings.distancesFor(type).first;
+  final fromSettings = describeResolved(
+    app.voice.resolve(SoundSlot.forApproach(type, first)),
+  );
+  return chooseSound(
+    context,
+    library: app.sounds,
+    title: 'Sound for this ${type.label.toLowerCase()}',
+    resetLabel: sound != null || tone != null
+        ? '${sameAsAll(type)} · $fromSettings'
+        : null,
+    tones: ToneOptions(
+      selected: WarningTone.fromKey(ownTone),
+      voiceSelected: ownTone == phoneVoiceTone,
+      defaultTone: null,
+      onPlay: app.voice.previewTone,
+    ),
+  );
+}
+
 class _PointEditor extends StatefulWidget {
   const _PointEditor({
     required this.app,
@@ -148,8 +205,10 @@ class _PointEditorState extends State<_PointEditor> {
   late double _lastDirection = widget.initial.direction ?? widget.myCourse ?? 0;
   late final _note = TextEditingController(text: widget.initial.note ?? '');
 
-  /// This point's own sound and repeat count (null = use Settings).
+  /// This point's own sound: a file, or a built-in sound (a WarningTone key
+  /// or the phone voice only), and repeat count (null = use Settings).
   late CustomSound? _sound = widget.initial.sound;
+  late String? _tone = widget.initial.tone;
   late int? _repeat = widget.initial.repeat;
 
   /// Shown to other drivers (own points).
@@ -179,7 +238,11 @@ class _PointEditorState extends State<_PointEditor> {
         ];
 
   SpeedPoint get _result => _community
-      ? _live.copyWith(sound: () => _sound, repeat: () => _repeat)
+      ? _live.copyWith(
+          sound: () => _sound,
+          tone: () => _tone,
+          repeat: () => _repeat,
+        )
       : widget.initial.copyWith(
           lat: _location.lat,
           lng: _location.lng,
@@ -189,6 +252,7 @@ class _PointEditorState extends State<_PointEditor> {
           direction: () => _type.temporary ? null : _direction,
           note: () => _note.text.trim().isEmpty ? null : _note.text.trim(),
           sound: () => _sound,
+          tone: () => _tone,
           repeat: () => _repeat,
           shared: _type.temporary || _shared,
           expiresAt: () => _type.temporary
@@ -327,6 +391,12 @@ class _PointEditorState extends State<_PointEditor> {
                   ),
                 ],
               ),
+              const SizedBox(height: Space.md),
+              Text(
+                '"Gone" tells other drivers. The bin button below removes '
+                'it from your map only.',
+                style: TextStyle(fontSize: 13, color: p.textSecondary),
+              ),
             ],
           ),
         ),
@@ -410,31 +480,45 @@ class _PointEditorState extends State<_PointEditor> {
   }
 
   Future<void> _pickSound() async {
-    final choice = await chooseSound(
+    final choice = await choosePointSound(
       context,
-      library: widget.app.sounds,
-      title: 'Sound for this ${_type.label.toLowerCase()}',
-      resetLabel: _sound != null ? 'Use the sound from Settings' : null,
+      widget.app,
+      type: _type,
+      sound: _sound,
+      tone: _tone,
     );
     if (!mounted) return;
     switch (choice) {
       case PickedSound(:final sound):
-        setState(() => _sound = sound);
+        setState(() {
+          _sound = sound;
+          _tone = null;
+        });
       case ResetSound():
-        setState(() => _sound = null);
-      // Built-in sounds are chosen in Settings, not per point.
-      case ChosenTone() || null:
+        setState(() {
+          _sound = null;
+          _tone = null;
+        });
+      case ChosenTone(:final tone):
+        setState(() {
+          _sound = null;
+          _tone = tone?.key ?? phoneVoiceTone;
+        });
+      case null:
     }
   }
+
+  int get _firstDistance => widget.app.settings.distancesFor(_type).first;
 
   Widget _buildSound(BuildContext context) {
     final p = context.palette;
     final app = widget.app;
     final settings = app.settings;
-    final first = settings.distancesFor(_type).first;
+    final first = _firstDistance;
     final slots = SoundSlot.forApproach(_type, first);
     final defaultRepeat = settings.repeatFor(SoundSlot.type(_type));
-    final hasOwn = app.sounds.has(_sound);
+    final ownFile = app.sounds.has(_sound);
+    final own = describePointSound(app, sound: _sound, tone: _tone);
     final limit = _type != PointType.bump && _limit != null
         ? ' Limit $_limit.'
         : '';
@@ -446,20 +530,21 @@ class _PointEditorState extends State<_PointEditor> {
             leading: IconTile(
               color: p.primary,
               soft: true,
-              icon: hasOwn
+              icon: ownFile
                   ? Icons.music_note_rounded
+                  : own != null
+                  ? Icons.notifications_active_outlined
                   : Icons.record_voice_over_outlined,
             ),
-            title: hasOwn
-                ? 'Own sound'
-                : 'Same as all ${_type.label.toLowerCase()}s',
-            custom: hasOwn,
-            subtitle: hasOwn
-                ? describeCustomSound(_sound!)
-                : 'From Settings · ${describeResolved(app.voice.resolve(slots))}',
+            title: own != null ? 'Own sound' : sameAsAll(_type),
+            custom: own != null,
+            subtitle:
+                own ??
+                'From Settings · ${describeResolved(app.voice.resolve(slots))}',
             onPlay: () => app.voice.previewSound(
               slots: slots,
               own: _sound,
+              ownTone: _tone,
               text: '${_type.label} in $first meters.$limit',
               repeat: _repeat ?? defaultRepeat,
             ),
@@ -490,6 +575,9 @@ class _PointEditorState extends State<_PointEditor> {
     if (action == PointSheetAction.deleted) {
       await widget.app.deletePoint(widget.initial.id);
       p = widget.initial;
+    } else if (action == PointSheetAction.hidden) {
+      await widget.app.hidePoint(_live);
+      p = _live;
     } else {
       p = await _persist(); // test drive saves edits first
     }
@@ -647,11 +735,16 @@ class _PointEditorState extends State<_PointEditor> {
             const SizedBox(height: Space.xxl),
             Row(
               children: [
-                if (!widget.isNew && !_community) ...[
+                if (!widget.isNew) ...[
+                  // Another driver's point: removed from my map only.
                   Tooltip(
-                    message: 'Delete',
+                    message: _community ? 'Remove from my map' : 'Delete',
                     child: _DeleteButton(
-                      onTap: () => _finish(PointSheetAction.deleted),
+                      onTap: () => _finish(
+                        _community
+                            ? PointSheetAction.hidden
+                            : PointSheetAction.deleted,
+                      ),
                     ),
                   ),
                   const SizedBox(width: Space.sm),

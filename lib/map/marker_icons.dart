@@ -40,8 +40,26 @@ class MarkerIcons {
 
   BitmapDescriptor? get car => _cache['car'];
 
+  /// Where a route ends: a dark pin with a finish flag, bigger than the
+  /// camera and bump pins and unlike them in colour.
+  BitmapDescriptor? get destination => _cache['destination'];
+
+  static const _destW = 60.0;
+  static const _destH = 68.0;
+  static const _destHeadX = 30.0;
+  static const _destHead = Offset(_destHeadX, 27);
+  static const _destHeadR = 20.0;
+  static const _destTipY = 62.0;
+
+  /// Where the destination pin touches the map (tip of the pointer).
+  static const destinationAnchor = Offset(
+    _destHeadX / _destW,
+    _destTipY / _destH,
+  );
+
   bool hasAll(Iterable<SpeedPoint> points) =>
       _cache.containsKey('car') &&
+      _cache.containsKey('destination') &&
       points.every((p) => _cache.containsKey(_key(p)));
 
   /// Draws any icons not drawn yet. Returns true if something new was drawn.
@@ -49,6 +67,15 @@ class MarkerIcons {
     var changed = false;
     if (!_cache.containsKey('car')) {
       _cache['car'] = await _loadCar();
+      changed = true;
+    }
+    if (!_cache.containsKey('destination')) {
+      _cache['destination'] = await _render(
+        _destW,
+        _destH,
+        dpr,
+        (c, s) => _paintDestination(c),
+      );
       changed = true;
     }
     for (final p in points) {
@@ -153,6 +180,28 @@ class MarkerIcons {
       )..layout();
       tp.paint(c, center - Offset(tp.width / 2, tp.height / 2));
     }
+  }
+
+  static void _paintDestination(Canvas c) {
+    const outline = Color(0x40000000);
+    const head = _destHead;
+    final shape = Path()
+      ..addOval(Rect.fromCircle(center: head, radius: _destHeadR + 3.5))
+      ..moveTo(head.dx - 8, head.dy + _destHeadR)
+      ..lineTo(head.dx, _destTipY)
+      ..lineTo(head.dx + 8, head.dy + _destHeadR)
+      ..close();
+    c.drawPath(
+      shape,
+      Paint()
+        ..color = outline
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..strokeJoin = StrokeJoin.round,
+    );
+    c.drawPath(shape, Paint()..color = Colors.white);
+    c.drawCircle(head, _destHeadR, Paint()..color = const Color(0xFF111827));
+    _drawIcon(c, Icons.sports_score_rounded, head, 24, Colors.white);
   }
 
   /// Size of the car icon on the map (pointing up = driving direction).

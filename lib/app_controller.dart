@@ -10,6 +10,7 @@ import 'models/speed_point.dart';
 import 'services/alert_engine.dart';
 import 'services/api_client.dart';
 import 'services/location_service.dart';
+import 'services/route_voice.dart';
 import 'services/slowdown_detector.dart';
 import 'services/sound_library.dart';
 import 'services/storage.dart';
@@ -49,6 +50,10 @@ class AppController extends ChangeNotifier implements SyncHost {
   /// Points added by other drivers (downloaded, kept for offline use).
   List<SpeedPoint> _community = [];
   List<SpeedPoint>? _mapPoints;
+
+  /// Other drivers' points I removed from my map (server ids). They stay
+  /// away when the community map downloads again.
+  Set<String> _hidden = {};
 
   AppSettings _settings = const AppSettings();
   DriveSample? _position;
@@ -105,13 +110,22 @@ class AppController extends ChangeNotifier implements SyncHost {
       for (final p in _points)
         if (!p.isExpired(now)) p,
       for (final c in _community)
-        if ((shown.add(c.remoteId) || c.remoteId == null) && !c.isExpired(now))
+        if (!_isHidden(c) &&
+            (shown.add(c.remoteId) || c.remoteId == null) &&
+            !c.isExpired(now))
           c,
       // Cameras and bumps along the chosen route (also far away).
       for (final r in _routePoints)
-        if (shown.add(r.remoteId) && !r.isExpired(now)) r,
+        if (!_isHidden(r) && shown.add(r.remoteId) && !r.isExpired(now)) r,
     ]);
   }();
+
+  /// Removed from my map with [hidePoint] (only other drivers' points).
+  bool _isHidden(SpeedPoint p) =>
+      p.community && _hidden.contains(p.remoteId ?? p.id);
+
+  /// How many of the downloaded points from other drivers I removed.
+  int get hiddenCount => _community.where(_isHidden).length;
 
   /// A police radar the driver just drove past: the map asks "still
   /// there?" for a few seconds. Answer with [answerStillThere].
@@ -140,13 +154,15 @@ class AppController extends ChangeNotifier implements SyncHost {
 
   Future<void> init() async {
     // Everything saved loads at the same time (faster start).
-    final (points, community, settings) = await (
+    final (points, community, settings, hidden) = await (
       _storage.loadPoints(),
       _storage.loadCommunity(),
       _storage.loadSettings(),
+      _storage.loadHidden(),
     ).wait;
     _points = points;
     _community = community;
+    _hidden = hidden;
     _mapPoints = null;
     await _dropExpired();
     _expiryTimer = Timer.periodic(
@@ -323,7 +339,11 @@ class AppController extends ChangeNotifier implements SyncHost {
       _community = [
         for (final x in _community)
           x.id == p.id
-              ? x.copyWith(sound: () => p.sound, repeat: () => p.repeat)
+              ? x.copyWith(
+                  sound: () => p.sound,
+                  tone: () => p.tone,
+                  repeat: () => p.repeat,
+                )
               : x,
       ];
       _pointsChanged();
@@ -341,6 +361,7 @@ class AppController extends ChangeNotifier implements SyncHost {
                 direction: () => p.direction,
                 note: () => p.note,
                 sound: () => p.sound,
+                tone: () => p.tone,
                 repeat: () => p.repeat,
                 shared: p.shared,
                 dirty: true,
@@ -418,6 +439,82 @@ class AppController extends ChangeNotifier implements SyncHost {
   }
 
   // ---- Community --------------------------------------------------------
+
+  /// Removes another driver's point from my map: it no longer shows or
+  /// warns on this phone. Other drivers still see it (their "Gone" votes
+  /// take it off everyone's map). Undo with [unhidePoint].
+  Future<void> hidePoint(SpeedPoint p) async {
+    if (!p.community) return;
+    _hidden = {..._hidden, p.remoteId ?? p.id};
+    _pointsChanged();
+    await _storage.saveHidden(_hidden);
+  }
+
+  /// Puts a point removed with [hidePoint] back on my map.
+  Future<void> unhidePoint(SpeedPoint p) async {
+    final key = p.remoteId ?? p.id;
+    if (!_hidden.contains(key)) return;
+    _hidden = {..._hidden}..remove(key);
+    _pointsChanged();
+    await _storage.saveHidden(_hidden);
+  }
+
+  /// Puts every point I removed back on my map.
+  Future<void> showHiddenPoints() async {
+    if (_hidden.isEmpty) return;
+    _hidden = {};
+    _pointsChanged();
+    await _storage.saveHidden(_hidden);
+  }
+
+  // ---- Each point's own sound ------------------------------------------
+
+  /// Points (mine and other drivers') with their own warning sound instead
+  /// of the one from Settings.
+  List<SpeedPoint> get pointsWithOwnSound => [
+    for (final p in [..._points, ..._community])
+      if (p.sound != null || p.tone != null) p,
+  ];
+
+  /// Gives the point [id] its own sound: a file ([sound]) or a built-in
+  /// sound ([tone]: a WarningTone key, or the phone voice only). Both null:
+  /// back to the sound from Settings. Sounds stay on this phone.
+  Future<void> setPointSound(
+    String id, {
+    CustomSound? sound,
+    String? tone,
+  }) async {
+    SpeedPoint set(SpeedPoint p) => p.id != id
+        ? p
+        : p.copyWith(
+            sound: () => sound,
+            tone: () => sound == null ? tone : null,
+          );
+    if (_points.any((p) => p.id == id)) {
+      _points = [for (final p in _points) set(p)];
+      _pointsChanged();
+      await _storage.savePoints(_points);
+    } else if (_community.any((p) => p.id == id)) {
+      _community = [for (final p in _community) set(p)];
+      _pointsChanged();
+      await _storage.saveCommunity(_community);
+    }
+  }
+
+  /// Every point back to the sound from Settings.
+  Future<void> resetAllPointSounds() async {
+    bool own(SpeedPoint p) => p.sound != null || p.tone != null;
+    SpeedPoint reset(SpeedPoint p) =>
+        own(p) ? p.copyWith(sound: () => null, tone: () => null) : p;
+    final mine = _points.any(own);
+    final theirs = _community.any(own);
+    if (!mine && !theirs) return;
+    _points = [for (final p in _points) reset(p)];
+    _community = [for (final p in _community) reset(p)];
+    _pointsChanged();
+    if (mine) await _storage.savePoints(_points);
+    if (theirs) await _storage.saveCommunity(_community);
+  }
 
   /// "Still there" / "Gone" on another driver's point (null takes it back).
   /// Returns the updated point, or null when it is now hidden.
@@ -549,6 +646,14 @@ class AppController extends ChangeNotifier implements SyncHost {
   bool _offRoute = false;
   DateTime? _offRouteSince;
   int _routeHint = 0;
+
+  /// Finding a new way after leaving the route.
+  bool _rerouting = false;
+  DateTime? _lastAutoReroute;
+
+  /// Said once each time the driver leaves the route.
+  bool _offRouteSaid = false;
+  bool _rerouteFailSaid = false;
   final _messages = StreamController<String>.broadcast();
 
   /// Where the driver is going (while choosing or driving a route).
@@ -575,20 +680,38 @@ class AppController extends ChangeNotifier implements SyncHost {
     return (r.durationS * m / r.distanceM).round();
   }
 
-  /// More than [offRouteM] away from the route for a while.
+  /// More than [offRouteM] away from the route for [offRouteAfter].
   bool get offRoute => _offRoute;
   static const offRouteM = 80.0;
+  static const offRouteAfter = Duration(seconds: 10);
   static const arrivedM = 40.0;
+
+  /// Looking for a new way to the destination (after leaving the route).
+  bool get rerouting => _rerouting;
+
+  /// After leaving the route, a new one is looked for at most this often
+  /// (it may fail without internet, or lead past where we are).
+  static const rerouteEvery = Duration(seconds: 30);
+
+  /// Slower than this (parked at a petrol station off the road) no new
+  /// route is looked for yet.
+  static const minRerouteKmh = 10.0;
 
   /// One-off messages for the screen ("You have arrived").
   Stream<String> get messages => _messages.stream;
 
   /// Search for places (search as you type): Iraq first, nearest to the
-  /// driver first. One [session] per search screen (see [resolvePlace]).
+  /// driver first (nearest to Duhok before the first GPS fix). One
+  /// [session] per search screen (see [resolvePlace]).
   Future<List<Place>> searchPlaces(String query, {String? session}) async {
     await sync.ensureAccount();
     final p = _position;
-    return _api.places(query, lat: p?.lat, lng: p?.lng, session: session);
+    return _api.places(
+      query,
+      lat: p?.lat ?? homeLat,
+      lng: p?.lng ?? homeLng,
+      session: session,
+    );
   }
 
   /// A search result with its spot on the map. Google results come without
@@ -602,6 +725,12 @@ class AppController extends ChangeNotifier implements SyncHost {
   /// Gets the ways to drive from here to [to]. Throws [ApiException] when
   /// offline, without GPS, or when no road leads there.
   Future<void> planRoute(Place to) async {
+    final (options, points) = await _findRoutes(to);
+    _applyRoutes(to, options, points);
+  }
+
+  /// The ways from here to [to], and the cameras on them.
+  Future<(List<RouteOption>, List<SpeedPoint>)> _findRoutes(Place to) async {
     final from = livePosition ?? _position;
     if (from == null) {
       throw const ApiException(0, 'no_gps', 'Waiting for your GPS position…');
@@ -616,6 +745,14 @@ class AppController extends ChangeNotifier implements SyncHost {
       for (final p in (json['points'] as List).cast<Map<String, dynamic>>())
         SpeedPoint.fromServer(p),
     ];
+    return (options, points);
+  }
+
+  void _applyRoutes(
+    Place to,
+    List<RouteOption> options,
+    List<SpeedPoint> points,
+  ) {
     _destination = to;
     _routeOptions = options;
     _selectedRoute = 0;
@@ -652,16 +789,75 @@ class AppController extends ChangeNotifier implements SyncHost {
     _routeActive = false;
     _remainingM = null;
     _offRoute = false;
+    _offRouteSince = null;
+    _offRouteSaid = false;
+    _rerouteFailSaid = false;
     _routePoints = const [];
     _pointsChanged();
   }
 
-  /// Plans the route again from here (after leaving it).
-  Future<void> reroute() async {
+  /// Plans the route again from here to the same destination (after
+  /// leaving it): the fastest way now, back to the road or another way.
+  /// Returns false if it was ended (or another one chosen) meanwhile, or a
+  /// new route is already being looked for. Throws [ApiException] (no
+  /// internet, no road).
+  Future<bool> reroute() async {
+    final to = _destination;
+    if (to == null || _rerouting) return false;
+    _rerouting = true;
+    notifyListeners();
+    try {
+      final (options, points) = await _findRoutes(to);
+      if (_destination != to) return false;
+      if (options.isEmpty) {
+        throw const ApiException(404, 'no_route', 'No driving route found.');
+      }
+      _applyRoutes(to, options, points);
+      startRoute();
+      return true;
+    } finally {
+      _rerouting = false;
+      notifyListeners();
+    }
+  }
+
+  /// Left the route: says so, and finds a new way to the destination from
+  /// here (not while parked, not more often than [rerouteEvery]).
+  void _maybeReroute(DriveSample s) {
+    if (_rerouting || isSimulating || s.speedKmh < minRerouteKmh) return;
+    final last = _lastAutoReroute;
+    if (last != null && s.time.difference(last) < rerouteEvery) return;
+    _lastAutoReroute = s.time;
+    unawaited(_autoReroute());
+  }
+
+  Future<void> _autoReroute() async {
     final to = _destination;
     if (to == null) return;
-    await planRoute(to);
-    startRoute();
+    if (!_offRouteSaid) {
+      _offRouteSaid = true;
+      voice.say('You left the route. Finding a new way to ${to.name}.');
+    }
+    try {
+      if (!await reroute()) return;
+      _rerouteFailSaid = false;
+      voice.say(newRouteSentence(route!, to.name));
+      _messages.add('New route to ${to.name}');
+    } on ApiException catch (e) {
+      // Tried again in [rerouteEvery]; said once.
+      if (_destination != to || _rerouteFailSaid) return;
+      _rerouteFailSaid = true;
+      voice.say(
+        e.offline
+            ? 'No internet for a new route. Go back to the route if you can.'
+            : 'No new route found.',
+      );
+      _messages.add(
+        e.offline
+            ? 'You left the route · no internet for a new one'
+            : e.message,
+      );
+    }
   }
 
   void _updateRouteProgress(DriveSample s) {
@@ -683,13 +879,17 @@ class AppController extends ChangeNotifier implements SyncHost {
       );
       return;
     }
-    // Off the route for 15 s (not just a GPS jump): offer a new route.
+    // Off the route for a while (not just a GPS jump): say so and find a
+    // new way there.
     if (progress.offRouteM > offRouteM) {
       _offRouteSince ??= s.time;
-      _offRoute = s.time.difference(_offRouteSince!).inSeconds >= 15;
+      _offRoute = s.time.difference(_offRouteSince!) >= offRouteAfter;
+      if (_offRoute) _maybeReroute(s);
     } else {
       _offRouteSince = null;
       _offRoute = false;
+      _offRouteSaid = false;
+      _rerouteFailSaid = false;
     }
   }
 

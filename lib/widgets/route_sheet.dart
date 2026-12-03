@@ -18,36 +18,48 @@ String formatDuration(int seconds) {
   return m == 0 ? '$h h' : '$h h $m min';
 }
 
-/// The ways to drive to [AppController.destination]. The map behind stays
-/// visible (it shows the routes). Returns true when the driver taps Start.
-Future<bool> showRouteOptions(BuildContext context, AppController app) async {
-  final size = MediaQuery.sizeOf(context);
-  final started = await showModalBottomSheet<bool>(
-    context: context,
-    useSafeArea: true,
-    isScrollControlled: true,
-    barrierColor: Colors.transparent,
-    constraints: BoxConstraints(maxHeight: size.height * routeSheetHeight),
-    builder: (_) => _RouteSheet(app: app),
-  );
-  return started ?? false;
-}
-
-/// Part of the screen the route sheet can cover (the map keeps the rest).
+/// Part of the screen the route panel can cover (the map keeps the rest).
 const routeSheetHeight = 0.52;
 
-class _RouteSheet extends StatelessWidget {
-  const _RouteSheet({required this.app});
+/// The ways to drive to [AppController.destination], as a panel at the
+/// bottom of the map screen. Not a modal sheet: the map above it still
+/// pans and zooms. (A modal sheet's barrier caught those touches, closed
+/// the sheet and so ended the route.) [onStart] when the driver taps Start
+/// (here or on a route's details page), [onClose] for the close button.
+///
+/// On tablets it is a [floating] card in the side column instead: rounded
+/// all round, as tall as [maxHeight] allows.
+class RoutePanel extends StatelessWidget {
+  const RoutePanel({
+    super.key,
+    required this.app,
+    required this.onStart,
+    required this.onClose,
+    this.floating = false,
+    this.maxHeight,
+  });
+
   final AppController app;
+  final VoidCallback onStart;
+  final VoidCallback onClose;
+
+  /// A card floating over the map (tablets), not a panel along the bottom.
+  final bool floating;
+
+  /// The most it may grow to; by default [routeSheetHeight] of the screen.
+  final double? maxHeight;
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
+    final maxHeight =
+        this.maxHeight ?? MediaQuery.sizeOf(context).height * routeSheetHeight;
     return ListenableBuilder(
       listenable: app,
       builder: (context, _) {
         final dest = app.destination;
         final options = app.routeOptions;
-        if (dest == null || options.isEmpty) return const SizedBox(height: 120);
+        if (dest == null || options.isEmpty) return const SizedBox.shrink();
         final pos = app.position;
         final about = [
           placeKindLabel(dest.kind),
@@ -55,77 +67,103 @@ class _RouteSheet extends StatelessWidget {
           if (pos != null)
             '${formatDistance(distanceMeters(pos.lat, pos.lng, dest.lat, dest.lng))} away',
         ].join(' · ');
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                Space.xl,
-                0,
-                Space.xl,
-                Space.md,
+        return Container(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          clipBehavior: floating ? Clip.antiAlias : Clip.none,
+          decoration: BoxDecoration(
+            color: p.bg,
+            borderRadius: floating
+                ? BorderRadius.circular(Radii.xl)
+                : const BorderRadius.vertical(top: Radius.circular(Radii.xl)),
+            // No dimmed barrier any more: a shadow sets it off the map.
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0x29000000),
+                blurRadius: 24,
+                offset: Offset(0, floating ? 4 : -2),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SheetHeader(
-                    title: 'To ${dest.name}',
-                    onClose: () => Navigator.pop(context, false),
-                  ),
-                  const SizedBox(height: 3),
-                  // One line, so the ways below keep their room.
-                  Text(
-                    options.length == 1
-                        ? about
-                        : '$about · ${options.length} ways',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: context.palette.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Flexible(
-              child: ListView.separated(
-                shrinkWrap: true,
-                padding: const EdgeInsets.symmetric(horizontal: Space.xl),
-                itemCount: options.length,
-                separatorBuilder: (_, _) => const SizedBox(height: Space.sm),
-                itemBuilder: (context, i) => _RouteCard(
-                  option: options[i],
-                  fastest: i == 0 && options.length > 1,
-                  selected: i == app.selectedRoute,
-                  onTap: () => app.selectRoute(i),
-                  onDetails: () async {
-                    app.selectRoute(i);
-                    final start = await showRouteDetails(context, app, i);
-                    if (start && context.mounted) Navigator.pop(context, true);
-                  },
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                Space.xl,
-                Space.md,
-                Space.xl,
-                Space.lg,
-              ),
-              child: FilledButton.icon(
-                onPressed: () => Navigator.pop(context, true),
-                icon: const Icon(Icons.navigation_rounded),
-                label: const Text('Start'),
-              ),
-            ),
-          ],
+            ],
+          ),
+          // A floating card keeps clear of the home bar itself (see the map
+          // screen); along the bottom the panel reaches under it.
+          child: SafeArea(
+            top: false,
+            bottom: !floating,
+            child: _options(context, dest, options, about),
+          ),
         );
       },
     );
   }
+
+  Widget _options(
+    BuildContext context,
+    Place dest,
+    List<RouteOption> options,
+    String about,
+  ) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(
+          Space.xl,
+          Space.lg,
+          Space.xl,
+          Space.md,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SheetHeader(title: 'To ${dest.name}', onClose: onClose),
+            const SizedBox(height: 3),
+            // One line, so the ways below keep their room.
+            Text(
+              options.length == 1 ? about : '$about · ${options.length} ways',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 14,
+                color: context.palette.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+      Flexible(
+        child: ListView.separated(
+          shrinkWrap: true,
+          padding: const EdgeInsets.symmetric(horizontal: Space.xl),
+          itemCount: options.length,
+          separatorBuilder: (_, _) => const SizedBox(height: Space.sm),
+          itemBuilder: (context, i) => _RouteCard(
+            option: options[i],
+            fastest: i == 0 && options.length > 1,
+            selected: i == app.selectedRoute,
+            onTap: () => app.selectRoute(i),
+            onDetails: () async {
+              app.selectRoute(i);
+              final start = await showRouteDetails(context, app, i);
+              if (start && context.mounted) onStart();
+            },
+          ),
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(
+          Space.xl,
+          Space.md,
+          Space.xl,
+          Space.lg,
+        ),
+        child: FilledButton.icon(
+          onPressed: onStart,
+          icon: const Icon(Icons.navigation_rounded),
+          label: const Text('Start'),
+        ),
+      ),
+    ],
+  );
 }
 
 class _RouteCard extends StatelessWidget {

@@ -16,7 +16,8 @@ import 'sound_resolver.dart';
 /// Plays the warning voices, one after another (never on top of each other).
 ///
 /// For each warning it uses, in this order (see [resolveSound]):
-///  1. the point's own sound (set when editing that point),
+///  1. the point's own sound (set when editing that point): a file or a
+///     built-in sound,
 ///  2. the sound you picked in Settings (audio, or the sound of a video),
 ///  3. a built-in recording in `assets/sounds/`:
 ///       camera_500.mp3, camera_300.mp3, ... bump_300.mp3, bump_100.mp3
@@ -32,6 +33,7 @@ class VoicePlayer {
   static const _extensions = ['mp3', 'm4a', 'wav', 'ogg', 'aac'];
   static const _gapBetweenRepeats = Duration(milliseconds: 450);
   static const _previewId = 'preview';
+  static const _routeId = 'route';
   static const _maxSpeech = Duration(seconds: 12);
 
   late final AudioPlayer _player = AudioPlayer(playerId: 'warnings');
@@ -119,11 +121,16 @@ class VoicePlayer {
   /// What would play for these slots (most specific first), with the
   /// point's own sound [own] taking priority. Camera and bump slots fall
   /// back to the built-in sound chosen in Settings.
-  ResolvedSound resolve(List<String> slots, {CustomSound? own}) {
+  ResolvedSound resolve(
+    List<String> slots, {
+    CustomSound? own,
+    String? ownTone,
+  }) {
     final type = slots.isEmpty ? null : SoundSlot.typeOf(slots.last);
     return resolveSound(
       slots: slots,
       own: own,
+      ownTone: ownTone,
       userSounds: settings.sounds,
       fileExists: sounds.has,
       assetFor: _findAsset,
@@ -146,6 +153,7 @@ class VoicePlayer {
             sound: resolve(
               SoundSlot.forApproach(p.type, e.distance),
               own: p.sound,
+              ownTone: p.tone,
             ),
             text: '${p.type.label} in ${e.distance} meters.$limit',
             repeat: p.repeat ?? settings.repeatFor(SoundSlot.type(p.type)),
@@ -164,6 +172,16 @@ class VoicePlayer {
           ),
         );
     }
+  }
+
+  /// Says [text] with the phone voice, after the warning playing now (route
+  /// messages: "You left the route…"). A newer message replaces one still
+  /// waiting. Silent when voice warnings are off.
+  void say(String text) {
+    if (muted || text.isEmpty) return;
+    _enqueue(
+      _Utterance(pointId: _routeId, kind: 'route', text: text, repeat: 1),
+    );
   }
 
   /// Plays one built-in sound alone (the sound picker).
@@ -190,6 +208,7 @@ class VoicePlayer {
   void previewSound({
     required List<String> slots,
     CustomSound? own,
+    String? ownTone,
     required String text,
     int repeat = 1,
   }) {
@@ -199,7 +218,7 @@ class VoicePlayer {
       _utterance(
         pointId: _previewId,
         kind: 'preview',
-        sound: resolve(slots, own: own),
+        sound: resolve(slots, own: own, ownTone: ownTone),
         text: text,
         repeat: repeat,
       ),

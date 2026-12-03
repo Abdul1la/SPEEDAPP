@@ -5,6 +5,7 @@ import '../models/route_plan.dart';
 import '../services/alert_engine.dart';
 import '../theme/app_theme.dart';
 import '../utils/geo.dart';
+import '../utils/layout.dart';
 import '../widgets/hud.dart';
 import '../widgets/route_sheet.dart';
 import '../widgets/ui.dart';
@@ -45,6 +46,11 @@ class RouteDetailsScreen extends StatelessWidget {
     }
     final route = options[index];
     final stops = route.stopsFrom(app.mapPoints);
+    // Readable width on tablets (the cards don't stretch across 13 inches).
+    final side = Layout.sideGutter(
+      MediaQuery.sizeOf(context).width,
+      min: Space.lg,
+    );
 
     return Scaffold(
       backgroundColor: p.bg,
@@ -58,7 +64,7 @@ class RouteDetailsScreen extends StatelessWidget {
         ),
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(Space.lg, 0, Space.lg, Space.xxl),
+        padding: EdgeInsets.fromLTRB(side, 0, side, Space.xxl),
         children: [
           _PlaceCard(place: dest, from: app.position),
           const SectionLabel('The trip'),
@@ -107,10 +113,15 @@ class RouteDetailsScreen extends StatelessWidget {
           Space.lg,
           Space.lg,
         ),
-        child: FilledButton.icon(
-          onPressed: () => Navigator.pop(context, true),
-          icon: const Icon(Icons.navigation_rounded),
-          label: const Text('Start this route'),
+        child: PageWidth(
+          child: SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: () => Navigator.pop(context, true),
+              icon: const Icon(Icons.navigation_rounded),
+              label: const Text('Start this route'),
+            ),
+          ),
         ),
       ),
     );

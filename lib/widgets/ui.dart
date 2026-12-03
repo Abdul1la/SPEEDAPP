@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
@@ -6,7 +7,8 @@ import '../models/speed_point.dart';
 import '../theme/app_theme.dart';
 
 /// Frosted glass surface for anything floating over the map (iOS style):
-/// blurred, translucent, hairline edge, no drop shadow.
+/// blurred, nearly opaque (readable over a busy map), hairline edge and a
+/// soft shadow that lifts it off the map. Buttons inside show their ripple.
 class Frosted extends StatelessWidget {
   const Frosted({
     super.key,
@@ -26,19 +28,41 @@ class Frosted extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final r = BorderRadius.circular(radius);
-    return ClipRRect(
-      borderRadius: r,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 250),
-          decoration: BoxDecoration(
-            color: color ?? p.glass,
-            borderRadius: r,
-            border: Border.all(color: p.glassBorder, width: 0.6),
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: r,
+        boxShadow: [
+          // A wide soft shadow and a tight one at the edge.
+          BoxShadow(
+            color: Colors.black.withValues(alpha: dark ? 0.45 : 0.13),
+            blurRadius: 24,
+            offset: const Offset(0, 8),
           ),
-          child: Padding(padding: padding, child: child),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: dark ? 0.3 : 0.06),
+            blurRadius: 3,
+            offset: const Offset(0, 1),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: r,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 250),
+            decoration: BoxDecoration(
+              color: color ?? p.glass,
+              borderRadius: r,
+              border: Border.all(color: p.glassBorder, width: 0.6),
+            ),
+            child: Material(
+              type: MaterialType.transparency,
+              child: Padding(padding: padding, child: child),
+            ),
+          ),
         ),
       ),
     );
@@ -94,6 +118,7 @@ class MapControl {
     required this.onTap,
     this.active = false,
     this.activeColor,
+    this.progress,
   });
 
   final IconData icon;
@@ -101,6 +126,10 @@ class MapControl {
   final VoidCallback onTap;
   final bool active;
   final Color? activeColor;
+
+  /// 0..1: a ring around the icon fills as it grows (e.g. a countdown
+  /// until the button's action happens by itself). Nothing at 0.
+  final Animation<double>? progress;
 }
 
 /// Vertical frosted capsule of map buttons (like Apple Maps).
@@ -108,16 +137,19 @@ class MapControlGroup extends StatelessWidget {
   const MapControlGroup({super.key, required this.controls});
   final List<MapControl> controls;
 
+  /// Width and height of one button (a finger-sized target).
+  static const buttonSize = 54.0;
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     return Frosted(
-      radius: 26,
+      radius: buttonSize / 2,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           for (var i = 0; i < controls.length; i++) ...[
-            if (i > 0) Container(width: 24, height: 0.6, color: p.glassBorder),
+            if (i > 0) Container(width: 26, height: 0.6, color: p.glassBorder),
             _ControlButton(control: controls[i]),
           ],
         ],
@@ -141,19 +173,54 @@ class _ControlButton extends StatelessWidget {
         label: c.tooltip,
         child: InkWell(
           onTap: c.onTap,
-          child: SizedBox(
-            width: 52,
-            height: 50,
-            child: Icon(
-              c.icon,
-              size: 22,
-              color: c.active ? (c.activeColor ?? p.primary) : p.text,
+          child: SizedBox.square(
+            dimension: MapControlGroup.buttonSize,
+            child: CustomPaint(
+              // Repaints by itself as the progress moves (no rebuilds).
+              painter: c.progress == null
+                  ? null
+                  : _ProgressRing(c.progress!, p.primary),
+              child: Icon(
+                c.icon,
+                size: 24,
+                color: c.active ? (c.activeColor ?? p.primary) : p.text,
+              ),
             ),
           ),
         ),
       ),
     );
   }
+}
+
+/// Ring around a map button, filling clockwise from the top.
+class _ProgressRing extends CustomPainter {
+  _ProgressRing(this.progress, this.color) : super(repaint: progress);
+
+  final Animation<double> progress;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final v = progress.value.clamp(0.0, 1.0);
+    if (v <= 0) return;
+    final rect = Rect.fromCircle(center: size.center(Offset.zero), radius: 19);
+    canvas.drawArc(
+      rect,
+      -math.pi / 2,
+      2 * math.pi * v,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.5
+        ..strokeCap = StrokeCap.round
+        ..color = color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_ProgressRing old) =>
+      old.progress != progress || old.color != color;
 }
 
 /// Round frosted button for the map.
