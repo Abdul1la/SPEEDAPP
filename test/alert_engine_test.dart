@@ -30,6 +30,7 @@ List<AlertEvent> drive(
   double startBefore = 800,
   double endAfter = 300,
   DateTime? start,
+  bool gpsHeading = true,
 }) {
   final (sLat, sLng) = destinationPoint(
     target.lat,
@@ -47,7 +48,7 @@ List<AlertEvent> drive(
         lat: lat,
         lng: lng,
         speedMps: step,
-        heading: bearing,
+        heading: gpsHeading ? bearing : null,
         time: t,
       ),
       points,
@@ -349,6 +350,154 @@ void main() {
       final engine = AlertEngine();
       final r = at(engine, 250, 10, DateTime(2026, 1, 1));
       expect(approachDistances(r.events), [300]);
+    });
+  });
+
+  group('two points at one place warn once', () {
+    // A divided road going north: a camera for each side, 15 m apart.
+    const north = SpeedPoint(
+      id: 'n',
+      type: PointType.camera,
+      lat: 33.3,
+      lng: 44.4,
+      speedLimit: 60,
+      direction: 0,
+    );
+    final (eLat, eLng) = destinationPoint(33.3, 44.4, 90, 15);
+    final south = SpeedPoint(
+      id: 's',
+      type: PointType.camera,
+      lat: eLat,
+      lng: eLng,
+      speedLimit: 60,
+      direction: 180,
+    );
+
+    test('a camera for each side: only ours warns', () {
+      final events = drive(AlertEngine(), [north, south], target: north);
+      expect(approachDistances(events), [500, 300, 200, 100]);
+      expect(events.map((e) => e.point.id).toSet(), {'n'});
+    });
+
+    test('a camera for each side, before our direction is known: once', () {
+      // First fix 450 m before them, no GPS heading yet.
+      final events = drive(
+        AlertEngine(),
+        [north, south],
+        target: north,
+        startBefore: 450,
+        gpsHeading: false,
+      );
+      expect(approachDistances(events), [500, 300, 200, 100]);
+      // Once we are moving, the one for our side.
+      expect(events.skip(1).map((e) => e.point.id).toSet(), {'n'});
+    });
+
+    // The same two cameras saved without a direction.
+    const west = SpeedPoint(
+      id: 'w',
+      type: PointType.camera,
+      lat: 33.3,
+      lng: 44.4,
+      speedLimit: 60,
+    );
+    final east = SpeedPoint(
+      id: 'e',
+      type: PointType.camera,
+      lat: eLat,
+      lng: eLng,
+      speedLimit: 60,
+    );
+
+    test('a camera for each side without a direction: once', () {
+      final events = drive(AlertEngine(), [west, east], target: west);
+      expect(approachDistances(events), [500, 300, 200, 100]);
+    });
+
+    test('the same camera added twice: once', () {
+      final (lat, lng) = destinationPoint(33.3, 44.4, 0, 5);
+      final twice = SpeedPoint(
+        id: 'twice',
+        type: PointType.camera,
+        lat: lat,
+        lng: lng,
+        speedLimit: 60,
+      );
+      final events = drive(AlertEngine(), [west, twice], target: west);
+      expect(approachDistances(events), [500, 300, 200, 100]);
+    });
+
+    test('speed bumps one after the other along the road: each warns', () {
+      const first = SpeedPoint(
+        id: 'b1',
+        type: PointType.bump,
+        lat: 33.3,
+        lng: 44.4,
+      );
+      final (lat, lng) = destinationPoint(33.3, 44.4, 0, 60);
+      final second = SpeedPoint(
+        id: 'b2',
+        type: PointType.bump,
+        lat: lat,
+        lng: lng,
+      );
+      final events = drive(AlertEngine(), [first, second], target: first);
+      expect(
+        [for (final e in events) '${e.point.id} ${e.distance}'],
+        ['b1 300', 'b2 300', 'b1 100', 'b2 100'],
+      );
+    });
+
+    test('"slow down" there: at most every 10 s, even if GPS wobbles', () {
+      final engine = AlertEngine();
+      var t = DateTime(2026, 1, 1);
+      final slowDown = <DateTime>[];
+      final approach = <int>[];
+      // 100 km/h north between the two, the GPS wobbling 3 m left and
+      // right, so the nearer camera keeps changing.
+      final (mLat, mLng) = destinationPoint(33.3, 44.4, 90, 7.5);
+      final (sLat, sLng) = destinationPoint(mLat, mLng, 180, 600);
+      const step = 100 / 3.6;
+      var i = 0;
+      for (double m = 0; m <= 700; m += step, i++) {
+        final (aLat, aLng) = destinationPoint(sLat, sLng, 0, m);
+        final (lat, lng) = destinationPoint(aLat, aLng, 90, i.isEven ? -3 : 3);
+        final r = engine.update(
+          DriveSample(lat: lat, lng: lng, speedMps: step, heading: 0, time: t),
+          [west, east],
+          settings,
+        );
+        for (final e in r.events) {
+          if (e.kind == AlertEventKind.overSpeed) slowDown.add(t);
+          if (e.kind == AlertEventKind.approach) approach.add(e.distance);
+        }
+        t = t.add(const Duration(seconds: 1));
+      }
+      expect(approach, [500, 300, 200, 100]);
+      expect(slowDown, isNotEmpty);
+      for (var k = 1; k < slowDown.length; k++) {
+        expect(
+          slowDown[k].difference(slowDown[k - 1]),
+          greaterThanOrEqualTo(AlertEngine.overSpeedRepeat),
+        );
+      }
+    });
+
+    test('a U-turn after one side: the other side warns', () {
+      final engine = AlertEngine();
+      // North past them, then back south.
+      final there = drive(engine, [north, south], target: north, endAfter: 300);
+      expect(approachDistances(there), [500, 300, 200, 100]);
+      final back = drive(
+        engine,
+        [north, south],
+        target: south,
+        bearing: 180,
+        startBefore: 300,
+        start: DateTime(2026, 1, 1, 1),
+      );
+      expect(back.map((e) => e.point.id).toSet(), {'s'});
+      expect(approachDistances(back), [300, 200, 100]);
     });
   });
 }

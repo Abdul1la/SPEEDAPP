@@ -1,0 +1,9 @@
+# What `railway up` (redeploy.command) uploads: only the server.
+# The Railway service builds from /backend (backend/Dockerfile), so the
+# folder keeps its place; the app (build/, ios/, .dart_tool/... about 1 GB)
+# stays on this computer. Railway reads this file even when the folder is
+# not a git repository, unlike .gitignore.
+/*
+!/backend/
+/backend/node_modules/
+/backend/.env

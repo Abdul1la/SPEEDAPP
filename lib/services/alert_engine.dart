@@ -76,6 +76,8 @@ class AlertResult {
 }
 
 class _PointState {
+  /// The point this is about (to find others at the same place).
+  SpeedPoint? point;
   final Set<int> announced = {};
   double minDistance = double.infinity;
   bool passed = false;
@@ -93,7 +95,7 @@ class _PointState {
 ///  * which warning distance (500/300/200/100 m...) did we just cross?
 /// Each distance is announced only once per approach. After the driver
 /// passes the point and moves away, it is reset so the next approach
-/// warns again.
+/// warns again. Points at one place (see [_samePlace]) warn once together.
 class AlertEngine {
   /// A point counts as "ahead" if it is within this angle of our course.
   static const double aheadAngle = 60;
@@ -113,6 +115,14 @@ class AlertEngine {
 
   /// Inside this range the bearing to the point is too noisy to trust.
   static const double closeRange = 40;
+
+  /// Points of one type this close together are always one place (the same
+  /// camera added twice, or one for each side of the road).
+  static const double samePlaceM = 25;
+
+  /// Up to this far apart, points side by side across our road are one
+  /// place too (the two sides of a divided road).
+  static const double acrossRoadM = 80;
 
   /// Slower than this (km/h: standing still, parked, crawling in traffic)
   /// no warning is spoken. The warning isn't lost: once faster, the one
@@ -163,7 +173,7 @@ class AlertEngine {
       if (d > range) continue;
 
       inRange.add(p.id);
-      var st = _states.putIfAbsent(p.id, _PointState.new);
+      var st = _states.putIfAbsent(p.id, _PointState.new)..point = p;
       if (st.passed) {
         // Turned around and coming back to it (a point for both ways, or
         // for this direction): that's a new approach, warn again.
@@ -175,7 +185,7 @@ class AlertEngine {
             d < st.maxAfterPass - 2 * passedMargin &&
             _directionMatches(p);
         if (!comingBack) continue;
-        st = _states[p.id] = _PointState();
+        st = _states[p.id] = _PointState()..point = p;
       }
 
       final engaged = st.announced.isNotEmpty;
@@ -203,7 +213,9 @@ class AlertEngine {
       // when we drive off.
       if (moving) {
         final nearest = crossed.last; // thresholds are sorted far -> near
-        if (!st.announced.contains(nearest)) {
+        // Another point at this place already said it (e.g. the camera for
+        // the other side of the road, before our direction is known).
+        if (!st.announced.contains(nearest) && !_saidHere(p, nearest)) {
           events.add(AlertEvent(AlertEventKind.approach, p, distance: nearest));
         }
         st.announced.addAll(crossed);
@@ -225,7 +237,7 @@ class AlertEngine {
           limit != null && s.speedKmh > limit + settings.overSpeedTolerance;
       if (over) {
         final st = _states[bestPoint.id]!;
-        final last = st.lastOverSpeed;
+        final last = _lastOverSpeedHere(bestPoint);
         if (last == null || s.time.difference(last) >= overSpeedRepeat) {
           st.lastOverSpeed = s.time;
           events.add(AlertEvent(AlertEventKind.overSpeed, bestPoint));
@@ -269,6 +281,45 @@ class AlertEngine {
       bestD = d;
     }
     return best == null ? null : Upcoming(best, bestD);
+  }
+
+  /// One place on the road for warnings: the same camera added twice, or
+  /// one point for each side of a divided road. It warns once, not once
+  /// per point. Points one after the other along our road (a row of speed
+  /// bumps) stay separate.
+  bool _samePlace(SpeedPoint a, SpeedPoint b) {
+    if (a.type != b.type) return false;
+    final d = distanceMeters(a.lat, a.lng, b.lat, b.lng);
+    if (d <= samePlaceM) return true;
+    if (d > acrossRoadM) return false;
+    final c = _course;
+    if (c == null) return true; // can't tell along from across yet
+    final line = angleDifference(c, bearingDegrees(a.lat, a.lng, b.lat, b.lng));
+    return line > 45 && line < 135; // across the road, not along it
+  }
+
+  /// True if another point at [p]'s place already warned at [distance]
+  /// on this approach.
+  bool _saidHere(SpeedPoint p, int distance) {
+    for (final st in _states.values) {
+      final q = st.point;
+      if (q == null || q.id == p.id || st.passed) continue;
+      if (st.announced.contains(distance) && _samePlace(p, q)) return true;
+    }
+    return false;
+  }
+
+  /// When "slow down" was last said for [p] or a point at its place.
+  DateTime? _lastOverSpeedHere(SpeedPoint p) {
+    DateTime? last;
+    for (final st in _states.values) {
+      final q = st.point;
+      final t = st.lastOverSpeed;
+      if (q == null || t == null) continue;
+      if (q.id != p.id && !_samePlace(p, q)) continue;
+      if (last == null || t.isAfter(last)) last = t;
+    }
+    return last;
   }
 
   /// Angle between our course and the direction to the point, or null when

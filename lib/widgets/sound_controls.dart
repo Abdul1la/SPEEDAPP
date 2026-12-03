@@ -44,8 +44,9 @@ class ToneOptions {
   /// "Phone voice only" has the check mark.
   final bool voiceSelected;
 
-  /// Marked "default" in the list.
-  final WarningTone defaultTone;
+  /// Marked "default" in the list (null: none, e.g. for one point, whose
+  /// default is whatever Settings plays).
+  final WarningTone? defaultTone;
 
   /// Plays a tone without closing the sheet.
   final void Function(WarningTone tone) onPlay;
@@ -174,7 +175,9 @@ Future<SoundChoice?> chooseSound(
       );
     },
   );
-  if (picked is ResetSound || picked is ChosenTone) return picked as SoundChoice;
+  if (picked is ResetSound || picked is ChosenTone) {
+    return picked as SoundChoice;
+  }
   if (picked is! SoundPickSource || !context.mounted) return null;
 
   final navigator = Navigator.of(context);
@@ -359,9 +362,7 @@ class _ToneOption extends StatelessWidget {
                 ],
                 const SizedBox(width: Space.sm),
                 Icon(
-                  selected
-                      ? Icons.check_circle_rounded
-                      : Icons.circle_outlined,
+                  selected ? Icons.check_circle_rounded : Icons.circle_outlined,
                   color: selected ? p.primary : p.textTertiary,
                 ),
               ],

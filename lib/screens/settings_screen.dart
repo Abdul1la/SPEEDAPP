@@ -9,6 +9,8 @@ import '../models/warning_tone.dart';
 import '../services/api_client.dart';
 import '../services/sound_resolver.dart';
 import '../theme/app_theme.dart';
+import '../utils/geo.dart';
+import '../widgets/point_editor.dart';
 import '../widgets/sound_controls.dart';
 import '../widgets/ui.dart';
 
@@ -236,7 +238,10 @@ String _summary(SettingsSection section, AppController app) {
         s.toneFor(PointType.camera),
         speakDistance: s.speakDistance,
       );
-      return 'Cameras: $tone';
+      final own = app.pointsWithOwnSound.length;
+      return own == 0
+          ? 'Cameras: $tone'
+          : 'Cameras: $tone · ${plural(own, 'point')} with own sound';
     case SettingsSection.map:
       final look = switch (s.mapLook) {
         MapLook.auto => 'Automatic look',
@@ -603,6 +608,7 @@ class _SectionPage extends StatelessWidget {
             ],
           ),
           _SoundsSection(app: app),
+          _OwnSoundsSection(app: app),
         ];
       case SettingsSection.map:
         return [
@@ -692,7 +698,7 @@ class _About extends StatelessWidget {
     return Column(
       children: [
         Text(
-          'Speed Alert 1.0',
+          'Abdullah BYD 1.0',
           style: TextStyle(
             color: p.textSecondary,
             fontSize: 13,
@@ -701,11 +707,13 @@ class _About extends StatelessWidget {
         ),
         const SizedBox(height: Space.xs),
         // Required by the OpenStreetMap license (ODbL) for the imported
-        // cameras and bumps, and by CC BY 4.0 for the 3D model the car
-        // picture is made from (see assets/images/CREDITS.md).
+        // cameras and bumps, by CC BY 4.0 for the 3D model the car picture
+        // is made from, and by the MIT License for the place pictures in
+        // search (see assets/images/CREDITS.md).
         Text(
           'Camera and bump data © OpenStreetMap contributors\n'
-          'Car: "2024 BYD Seal" 3D model by 007 (Sketchfab), CC BY 4.0',
+          'Car: "2024 BYD Seal" 3D model by 007 (Sketchfab), CC BY 4.0\n'
+          'Place pictures: Fluent Emoji © Microsoft, MIT License',
           textAlign: TextAlign.center,
           style: small,
         ),
@@ -1184,12 +1192,12 @@ class _SoundsSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = app.settings;
     return _Group(
-      title: 'Sound for each warning',
+      title: 'Default sound for all points',
       footer:
-          'Tap a warning to choose a built-in sound, any sound file, or a '
-          'video (only its sound plays). Sounds stop after '
-          '${maxClipLength.inSeconds} seconds. To give one place its own '
-          'sound, tap that point on the map.',
+          'Every camera, bump and police radar plays this sound. Tap one to '
+          'choose a built-in sound, any sound file, or a video (only its '
+          'sound plays). Sounds stop after ${maxClipLength.inSeconds} '
+          'seconds.',
       children: [
         _TypeSounds(app: app, type: PointType.camera),
         _TypeSounds(app: app, type: PointType.bump),
@@ -1204,6 +1212,133 @@ class _SoundsSection extends StatelessWidget {
         ),
         _SlowDownSound(app: app),
       ],
+    );
+  }
+}
+
+/// Points that play their own sound (set on the map) instead of the
+/// default: change it, or go back to the default.
+class _OwnSoundsSection extends StatelessWidget {
+  const _OwnSoundsSection({required this.app});
+  final AppController app;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final own = app.pointsWithOwnSound;
+    if (own.isEmpty) {
+      return _Group(
+        title: 'Own sound for one point',
+        children: [
+          _Row(
+            icon: Icons.touch_app_rounded,
+            color: p.primary,
+            title: 'All points play the default sound',
+            subtitle:
+                'To give one camera its own sound, tap it on the map, then '
+                'Warning sound.',
+          ),
+        ],
+      );
+    }
+    return _Group(
+      title: 'Own sound for one point',
+      footer:
+          'These play their own sound instead of the default above. Tap one '
+          'to change it.',
+      children: [
+        for (final pt in own) _OwnSoundRow(app: app, point: pt),
+        _Row(
+          icon: Icons.restart_alt_rounded,
+          color: p.textSecondary,
+          title: own.length == 1
+              ? 'Use the default sound'
+              : 'Use the default sound for all ${own.length}',
+          onTap: () async {
+            final ok = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: const Text('Use the default sound?'),
+                content: Text(
+                  own.length == 1
+                      ? 'This point will play the default sound again.'
+                      : 'These ${own.length} points will play the default '
+                            'sound again.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Cancel'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('Use default'),
+                  ),
+                ],
+              ),
+            );
+            if (ok != true) return;
+            await app.resetAllPointSounds();
+          },
+        ),
+      ],
+    );
+  }
+}
+
+class _OwnSoundRow extends StatelessWidget {
+  const _OwnSoundRow({required this.app, required this.point});
+  final AppController app;
+  final SpeedPoint point;
+
+  @override
+  Widget build(BuildContext context) {
+    final pt = point;
+    final type = pt.type;
+    final limit = pt.speedLimit;
+    final pos = app.position;
+    final note = pt.note;
+    final where = note != null && note.isNotEmpty
+        ? note
+        : pos != null
+        ? '${formatDistance(distanceMeters(pos.lat, pos.lng, pt.lat, pt.lng))} away'
+        : '${pt.lat.toStringAsFixed(4)}, ${pt.lng.toStringAsFixed(4)}';
+    final sound =
+        describePointSound(app, sound: pt.sound, tone: pt.tone) ??
+        'File missing · default sound';
+    final first = app.settings.distancesFor(type).first;
+    return SoundRow(
+      leading: PointTile(type: type),
+      title: limit != null && type != PointType.bump
+          ? '${type.label} · $limit km/h'
+          : type.label,
+      subtitle: '$sound\n$where',
+      custom: true,
+      onPlay: () => app.voice.previewSound(
+        slots: SoundSlot.forApproach(type, first),
+        own: pt.sound,
+        ownTone: pt.tone,
+        text: '${type.label} in $first meters.',
+        repeat: pt.repeat ?? app.settings.repeatFor(SoundSlot.type(type)),
+      ),
+      onChange: () async {
+        final choice = await choosePointSound(
+          context,
+          app,
+          type: type,
+          sound: pt.sound,
+          tone: pt.tone,
+        );
+        switch (choice) {
+          case PickedSound(:final sound):
+            await app.setPointSound(pt.id, sound: sound);
+          case ResetSound():
+            await app.setPointSound(pt.id);
+          case ChosenTone(:final tone):
+            await app.setPointSound(pt.id, tone: tone?.key ?? phoneVoiceTone);
+          case null:
+        }
+      },
     );
   }
 }
@@ -1324,7 +1459,7 @@ class _TypeSoundsState extends State<_TypeSounds> {
       children: [
         SoundRow(
           leading: PointTile(type: type),
-          title: type.label,
+          title: '${type.label}s',
           custom: app.sounds.has(own),
           subtitle: app.sounds.has(own)
               ? describeCustomSound(own!)
@@ -1559,6 +1694,28 @@ class _PointsSection extends StatelessWidget {
             );
           },
         ),
+        if (app.hiddenCount > 0)
+          _Row(
+            icon: Icons.visibility_outlined,
+            color: p.primary,
+            title: 'Show removed points again',
+            subtitle:
+                '${app.hiddenCount} from other drivers removed from your map',
+            trailing: chevron,
+            onTap: () async {
+              final n = app.hiddenCount;
+              await app.showHiddenPoints();
+              messenger.showSnackBar(
+                SnackBar(
+                  content: Text(
+                    n == 1
+                        ? '1 point is back on your map'
+                        : '$n points are back on your map',
+                  ),
+                ),
+              );
+            },
+          ),
         _Row(
           icon: Icons.delete_outline_rounded,
           color: p.danger,

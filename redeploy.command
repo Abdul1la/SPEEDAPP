@@ -54,19 +54,25 @@ fi
 
 # --- 2. GitHub -----------------------------------------------------
 step "Saving code to GitHub"
-if [ -n "$(git status --porcelain)" ]; then
-  git status --short
-  read -r -p "Commit these changes and push them to GitHub? [Y/n] " answer
-  if [[ ! "$answer" =~ ^[Nn] ]]; then
-    read -r -p "Commit message (Enter = automatic): " message
-    git add -A && git commit -q -m "${message:-Update $(date '+%Y-%m-%d %H:%M')}" \
-      || fail "git commit failed."
-  fi
-fi
-if git push -q origin HEAD 2>&1; then
-  echo "GitHub is up to date."
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  # A folder downloaded as a zip ("SPEEDAPP-main") has no git history.
+  echo "Skipped: this folder is not a git repository (downloaded as a zip?)."
+  echo "Railway still gets the code from this computer."
 else
-  echo "WARNING: push to GitHub failed - Railway will still get the code from this computer."
+  if [ -n "$(git status --porcelain)" ]; then
+    git status --short
+    read -r -p "Commit these changes and push them to GitHub? [Y/n] " answer
+    if [[ ! "$answer" =~ ^[Nn] ]]; then
+      read -r -p "Commit message (Enter = automatic): " message
+      git add -A && git commit -q -m "${message:-Update $(date '+%Y-%m-%d %H:%M')}" \
+        || fail "git commit failed."
+    fi
+  fi
+  if git push -q origin HEAD 2>&1; then
+    echo "GitHub is up to date."
+  else
+    echo "WARNING: push to GitHub failed - Railway will still get the code from this computer."
+  fi
 fi
 
 # --- 3. Database ---------------------------------------------------
@@ -77,8 +83,12 @@ fi
 
 # --- 4. API --------------------------------------------------------
 step "Uploading code and rebuilding $API_SERVICE (build logs below)"
+# .railwayignore keeps the upload to backend/ (a few hundred KB). Without
+# it Railway would also send the app's build files (about 1 GB) and refuse
+# them as too large: outside a git repository .gitignore is not used.
+[ -f .railwayignore ] || fail ".railwayignore is missing - the upload would be about 1 GB."
 railway up --project "$PROJECT_ID" --service "$API_SERVICE" --environment "$ENVIRONMENT" --ci \
-  --message "$(git log -1 --pretty=%s 2>/dev/null || echo redeploy)" \
+  --message "$(git log -1 --pretty=%s 2>/dev/null || echo "Redeploy $(date '+%Y-%m-%d %H:%M')")" \
   || fail "The API build failed - read the log above, or open the Railway dashboard."
 
 # --- 5. Check ------------------------------------------------------
@@ -86,7 +96,6 @@ step "Waiting for the server to answer"
 for i in $(seq 1 30); do
   if curl -fsS -m 5 "$API_URL/health" 2>/dev/null | grep -q '"ok":true'; then
     echo; echo "DONE - SPEED APP is live: $API_URL"
-    echo "Admin panel: $API_URL/admin"
     pause; exit 0
   fi
   sleep 4

@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Speed Alert</string>
+	<string>Abdullah BYD</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -29,9 +29,9 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Speed Alert uses your location to keep warning you about speed cameras and speed bumps while the app is in the background.</string>
+	<string>Abdullah BYD uses your location to keep warning you about speed cameras and speed bumps while the app is in the background.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Speed Alert uses your location to warn you before speed cameras and speed bumps.</string>
+	<string>Abdullah BYD uses your location to warn you before speed cameras and speed bumps.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
