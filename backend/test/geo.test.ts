@@ -65,7 +65,14 @@ const routeB: [number, number][] = [
 ];
 
 function fakeGeo(overrides: Partial<GeoProvider> = {}) {
-  const calls: { query?: string; near?: LatLng | null; lang?: string; session?: string } = {};
+  const calls: {
+    query?: string;
+    near?: LatLng | null;
+    lang?: string;
+    session?: string;
+    at?: LatLng;
+    heading?: number;
+  } = {};
   const geo: GeoProvider = {
     async search(query, near, lang, session): Promise<Place[]> {
       Object.assign(calls, { query, near, lang, session });
@@ -77,7 +84,14 @@ function fakeGeo(overrides: Partial<GeoProvider> = {}) {
         ? { id, name: '', address: 'Nzarke, Duhok, Iraq', lat: 36.84, lng: 43.01, kind: 'neighbourhood' }
         : null;
     },
-    async routes(): Promise<RawRoute[]> {
+    async spotAt(at, lang) {
+      Object.assign(calls, { at, lang });
+      return at.lat > 36
+        ? { id: 'N9', name: 'Mazi Mall', address: 'Duhok, Iraq', lat: 36.8601, lng: 42.9802, kind: 'mall' }
+        : null;
+    },
+    async routes(_from, _to, heading): Promise<RawRoute[]> {
+      calls.heading = heading;
       return [
         {
           distanceM: 2000,
@@ -160,8 +174,31 @@ test('where a Google result is: GET /v1/places/:id', async () => {
   }
 });
 
+test('what is at a spot tapped on the map: GET /v1/places/at', async () => {
+  const { geo, calls } = fakeGeo();
+  const app = await appWith(geo);
+  try {
+    assert.equal((await call(app, 'GET', '/v1/places/at?lat=36.86&lng=42.98')).status, 401);
+    const token = await anonymous(app);
+    const res = await call(app, 'GET', '/v1/places/at?lat=36.86&lng=42.98', { token });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.place.name, 'Mazi Mall');
+    assert.deepEqual(calls.at, { lat: 36.86, lng: 42.98 });
+    assert.equal(calls.lang, 'en');
+    // Nothing known there.
+    const empty = await call(app, 'GET', '/v1/places/at?lat=30&lng=45', { token });
+    assert.equal(empty.status, 200);
+    assert.equal(empty.body.place, null);
+    for (const bad of ['lat=91&lng=42', 'lat=36', 'lat=x&lng=42']) {
+      assert.equal((await call(app, 'GET', `/v1/places/at?${bad}`, { token })).status, 400, bad);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 test('routes list the cameras and bumps on each way, in its direction', async () => {
-  const { geo } = fakeGeo();
+  const { geo, calls } = fakeGeo();
   const app = await appWith(geo);
   try {
     const me = await anonymous(app);
@@ -200,8 +237,65 @@ test('routes list the cameras and bumps on each way, in its direction', async ()
       'Head north on Zakho Road',
       'Arrive at your destination',
     ]);
+    assert.equal(calls.heading, undefined);
+
+    // The car's heading goes to the routing service; a wrong one is refused.
+    const ways = `/v1/routes?from=${DUHOK.lat},${DUHOK.lng}&to=${DUHOK.lat + m(2000)},${DUHOK.lng}`;
+    assert.equal((await call(app, 'GET', `${ways}&heading=271.5`, { token: me })).status, 200);
+    assert.equal(calls.heading, 271.5);
+    assert.equal((await call(app, 'GET', `${ways}&heading=400`, { token: me })).status, 400);
   } finally {
     await app.close();
+  }
+});
+
+test('OpenStreetMap routes start the way the car drives', async () => {
+  const urls: URL[] = [];
+  let noSegment = false;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    urls.push(url);
+    res.setHeader('content-type', 'application/json');
+    if (noSegment && url.searchParams.has('bearings')) {
+      res.statusCode = 400;
+      res.end(JSON.stringify({ code: 'NoSegment' }));
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        code: 'Ok',
+        routes: [{ distance: 1000, duration: 90, geometry: encode(routeA), legs: [{ summary: 'Zakho Road', steps: [] }] }],
+      }),
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const geo = osmProvider({ photonUrl: 'http://127.0.0.1:9', osrmUrl: `http://127.0.0.1:${port}` });
+    const to = { lat: DUHOK.lat + m(2000), lng: DUHOK.lng };
+    // No heading (standing still): any way.
+    await geo.routes(DUHOK, to);
+    assert.equal(urls.at(-1)!.searchParams.get('bearings'), null);
+    // Driving west: the start must go west (the end is free).
+    await geo.routes(DUHOK, to, 271.4);
+    assert.equal(urls.at(-1)!.searchParams.get('bearings'), '271,60;');
+    // Another heading is another answer; nearly the same one comes from the cache.
+    const asked = urls.length;
+    await geo.routes(DUHOK, to, 272);
+    assert.equal(urls.length, asked);
+    await geo.routes(DUHOK, to, 90);
+    assert.equal(urls.length, asked + 1);
+    assert.equal(urls.at(-1)!.searchParams.get('bearings'), '90,60;');
+    // No road there goes that way (a car park): asked again without it.
+    noSegment = true;
+    const ways = await geo.routes(DUHOK, to, 180);
+    assert.equal(ways.length, 1);
+    assert.deepEqual(
+      urls.slice(-2).map((u) => u.searchParams.get('bearings')),
+      ['180,60;', null],
+    );
+  } finally {
+    server.close();
   }
 });
 
@@ -540,6 +634,40 @@ test('a kind of place: the nearest ones of that kind, in Iraq, nearest first', a
     assert.equal(urls[0]!.pathname, '/reverse');
     assert.deepEqual(urls[0]!.searchParams.getAll('osm_tag'), ['amenity:cafe']);
     assert.equal(urls[0]!.searchParams.get('lat'), DUHOK.lat.toFixed(5));
+  } finally {
+    close();
+  }
+});
+
+test('a tapped spot is named after what is there, or what it is near', async () => {
+  const { urls, geo, close } = await fakePhoton((url) => {
+    const lat = Number(url.searchParams.get('lat'));
+    // Around Duhok: a café 100 m north, a mall 600 m north. Further south:
+    // only the mall, 1 km away. Elsewhere: nothing.
+    if (lat > DUHOK.lat - m(10)) return [spot(2, 'Mazi Mall', 600, { osm_value: 'mall' }), spot(1, 'Zada Cafe', 100)];
+    if (lat > DUHOK.lat - m(2000)) return [spot(2, 'Mazi Mall', 600, { osm_value: 'mall' })];
+    return [];
+  });
+  try {
+    const here = await geo.spotAt(DUHOK, 'en');
+    assert.equal(here?.name, 'Zada Cafe');
+    assert.equal(here?.kind, 'cafe');
+    assert.ok(Math.abs(here!.distanceM! - 100) <= 1);
+    assert.equal(urls[0]!.pathname, '/reverse');
+    assert.equal(urls[0]!.searchParams.get('radius'), '1');
+
+    // Nothing named within 150 m: no name, but what it is near.
+    const near = await geo.spotAt({ lat: DUHOK.lat - m(400), lng: DUHOK.lng }, 'en');
+    assert.equal(near?.name, '');
+    assert.equal(near?.address, 'Near Mazi Mall');
+    assert.equal(near?.kind, 'pin');
+
+    assert.equal(await geo.spotAt({ lat: DUHOK.lat - m(5000), lng: DUHOK.lng }, 'en'), null);
+
+    // The same spot again (a few meters off): no new request.
+    const before = urls.length;
+    assert.equal((await geo.spotAt({ lat: DUHOK.lat + 0.00001, lng: DUHOK.lng }, 'en'))?.name, 'Zada Cafe');
+    assert.equal(urls.length, before);
   } finally {
     close();
   }

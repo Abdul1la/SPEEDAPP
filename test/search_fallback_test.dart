@@ -65,13 +65,14 @@ Future<Place?> Function() _openSearch(WidgetTester tester, http.Client server) {
         home: Builder(
           builder: (context) => Scaffold(
             body: TextButton(
-              onPressed: () async => picked = await Navigator.push<Place>(
-                context,
-                MaterialPageRoute(
-                  builder: (_) =>
-                      SearchScreen(app: app, storage: _MemoryStorage()),
-                ),
-              ),
+              onPressed: () async =>
+                  picked = (await Navigator.push<PlaceChoice>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          SearchScreen(app: app, storage: _MemoryStorage()),
+                    ),
+                  ))?.place,
               child: const Text('open'),
             ),
           ),
@@ -138,14 +139,14 @@ void main() {
       storage: _MemoryStorage(),
       api: ApiClient(baseUrl: 'http://test', client: _searchDown()),
     );
-    Place? picked;
+    PlaceChoice? picked;
     await tester.pumpWidget(
       MaterialApp(
         theme: buildAppTheme(),
         home: Builder(
           builder: (context) => Scaffold(
             body: TextButton(
-              onPressed: () async => picked = await Navigator.push<Place>(
+              onPressed: () async => picked = await Navigator.push<PlaceChoice>(
                 context,
                 MaterialPageRoute(
                   builder: (_) =>
@@ -158,14 +159,29 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('open'));
-    await tester.pumpAndSettle();
-    await _type(tester, 'زاخۆ');
+    Future<void> open() async {
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await _type(tester, 'زاخۆ');
+    }
+
+    // The place itself: first the routes there.
+    await open();
     await tester.tap(find.text('Zakho'));
     await tester.pumpAndSettle();
-    expect(picked?.name, 'Zakho');
-    expect(picked!.lat, closeTo(37.1434, 0.001));
-    expect(picked!.lng, closeTo(42.6823, 0.001));
+    expect(picked?.place.name, 'Zakho');
+    expect(picked!.place.lat, closeTo(37.1434, 0.001));
+    expect(picked!.place.lng, closeTo(42.6823, 0.001));
+    expect(picked!.go, isFalse);
+
+    // Its Go button: drive there right away.
+    final semantics = tester.ensureSemantics();
+    await open();
+    await tester.tap(find.bySemanticsLabel('Go to Zakho'));
+    await tester.pumpAndSettle();
+    expect(picked?.place.name, 'Zakho');
+    expect(picked!.go, isTrue);
+    semantics.dispose();
   });
 
   testWidgets('no internet: the known cities, said why', (tester) async {

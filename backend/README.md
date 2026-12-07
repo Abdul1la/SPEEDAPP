@@ -213,7 +213,8 @@ confirmCount, goneCount, lastConfirmedAt, mine, myVote, clientId (owner only), c
 |---|---|---|
 | GET | `/v1/places?q&lat&lng&lang&session` | Search as you type, Iraq first. `{ places: [{ id, name, address, lat, lng, kind, distanceM? }], source: "google" \| "osm" }`. Google results have `lat`/`lng` null. |
 | GET | `/v1/places/:id?session` | Where a result is (for Google ids `g:...`). Use the same `session` as the search. |
-| GET | `/v1/routes?from=lat,lng&to=lat,lng` | Ways to drive there, fastest first, with cameras/bumps on each and turn-by-turn `steps`. |
+| GET | `/v1/places/at?lat&lng&lang` | What is at a spot tapped on the map, to name it: `{ place }`, the nearest named thing within 150 m, or `name: ""` with `address: "Near …"`, or `null` when nothing is known around it (OpenStreetMap only). |
+| GET | `/v1/routes?from=lat,lng&to=lat,lng[&heading=deg]` | Ways to drive there in OSRM's order (fastest first), with cameras/bumps on each and turn-by-turn `steps`. `heading` (0–360, the way the car is driving) makes the ways start in that direction instead of turning round (OSRM `bearings`; without a road that way, any way). The app sends it when driving, and re-orders the ways best first (fast, few turns, short). |
 
 ### My account
 

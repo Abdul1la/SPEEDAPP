@@ -221,18 +221,35 @@ class ApiClient {
     return Place.fromJson(json['place'] as Map<String, dynamic>);
   }
 
-  /// Driving routes, fastest first, with the cameras and bumps on each.
+  /// What is at a spot on the map (a shop, a street...); null when the
+  /// server knows nothing there.
+  Future<Place?> placeAt(double lat, double lng) async {
+    final json = await _send(
+      'GET',
+      '/v1/places/at',
+      query: {'lat': lat.toStringAsFixed(6), 'lng': lng.toStringAsFixed(6)},
+    );
+    final place = json['place'];
+    return place is Map<String, dynamic> ? Place.fromJson(place) : null;
+  }
+
+  /// Driving routes with the cameras and bumps on each (the app puts the
+  /// best first, see `rankRoutes`). [heading]: the way the car is driving
+  /// (degrees from north), so the routes start that way instead of turning
+  /// round. Older servers ignore it.
   Future<Map<String, dynamic>> routes(
     double fromLat,
     double fromLng,
     double toLat,
-    double toLng,
-  ) => _send(
+    double toLng, {
+    double? heading,
+  }) => _send(
     'GET',
     '/v1/routes',
     query: {
       'from': '${fromLat.toStringAsFixed(6)},${fromLng.toStringAsFixed(6)}',
       'to': '${toLat.toStringAsFixed(6)},${toLng.toStringAsFixed(6)}',
+      if (heading != null) 'heading': (heading % 360).toStringAsFixed(0),
     },
   );
 }

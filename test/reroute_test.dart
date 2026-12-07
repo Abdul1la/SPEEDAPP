@@ -76,6 +76,9 @@ class _Server {
   Completer<void>? hold;
   final asked = <(double, double)>[];
 
+  /// The car's heading sent with each request ('' when none).
+  final headings = <String>[];
+
   late final http.Client client = MockClient((request) async {
     if (request.url.path != '/v1/routes') return http.Response('{}', 404);
     final from = request.url.queryParameters['from']!
@@ -83,6 +86,7 @@ class _Server {
         .map(double.parse)
         .toList();
     asked.add((from[0], from[1]));
+    headings.add(request.url.queryParameters['heading'] ?? '');
     await hold?.future;
     if (offline) throw http.ClientException('offline');
     final to = (_zakho.lat, _zakho.lng);
@@ -262,7 +266,7 @@ void main() {
     }
     expect(app.offRoute, isFalse);
     expect(voice.said, isEmpty);
-    // …but after 10 s away from the route.
+    // …but after 5 s away from the route.
     var i = 5;
     while (!app.offRoute) {
       t = t.add(const Duration(seconds: 1));
@@ -284,6 +288,8 @@ void main() {
       ),
       lessThan(1),
     );
+    // It starts the way the car is driving (east), not turning back.
+    expect(server.headings.last, '90');
     expect(app.rerouting, isFalse);
     expect(app.routeActive, isTrue);
     expect(app.offRoute, isFalse);
@@ -331,7 +337,7 @@ void main() {
     expect(app.offRoute, isFalse);
   });
 
-  test('no internet: says it once, tries again every 30 s', () async {
+  test('no internet: says it once, tries again every 15 s', () async {
     final server = _Server();
     final voice = _Voice();
     final app = AppController(
@@ -350,8 +356,8 @@ void main() {
       app.debugGpsFix(_at(_wrongWay(i), t));
       await _settle();
     }
-    // Tried at 10 s and 40 s; said once.
-    expect(server.asked, hasLength(3));
+    // Tried at 5 s, 20 s and 35 s; said once.
+    expect(server.asked, hasLength(4));
     expect(voice.said, [
       'You left the route. Finding a new way to Zakho.',
       'No internet for a new route. Go back to the route if you can.',
@@ -363,7 +369,7 @@ void main() {
     // Internet is back: the next try finds the way.
     server.offline = false;
     var i = 45;
-    while (server.asked.length < 4) {
+    while (server.asked.length < 5) {
       t = t.add(const Duration(seconds: 1));
       app.debugGpsFix(_at(_wrongWay(i++), t));
       await _settle();
@@ -372,6 +378,23 @@ void main() {
     expect(voice.said.last, startsWith('New route to Zakho'));
     expect(messages.last, 'New route to Zakho');
     await sub.cancel();
+  });
+
+  test('standing still: the route may start any way', () async {
+    final server = _Server();
+    final app = AppController(
+      storage: _MemoryStorage(),
+      voice: _Voice(),
+      api: ApiClient(baseUrl: 'http://test', client: server.client),
+    );
+    final t = DateTime(2026, 1, 1);
+    app.debugGpsFix(_at(_start, t, kmh: 0));
+    await app.planRoute(_zakho);
+    expect(server.headings.single, '');
+    // Driving: the way the car is going.
+    app.debugGpsFix(_at(_start, t.add(const Duration(seconds: 1)), kmh: 40));
+    await app.planRoute(_zakho);
+    expect(server.headings.last, '90');
   });
 
   test('route ended while a new one is found: it stays ended', () async {

@@ -54,8 +54,10 @@ flutter build apk --dart-define=API_URL=https://api.yourdomain.com   # release
   files stay on the old phone).
 
 ## How to use
-- **Long-press the map** → add a camera or bump at that spot (type, speed
-  limit, and which driving direction it applies to).
+- **Tap a spot on the map** (or hold your finger on it) → a menu names the
+  place (a shop, a street…) and offers **Go here** (directions),
+  **Add camera** or **Add bump** at that spot (then type, speed limit, and
+  which driving direction it applies to).
 - **Tap Add** → the full form opens at your current location (type, speed
   limit, direction, sound). Choose *Map center* under Location to put it
   where the map is instead. After saving, the map zooms to the new pin.
@@ -63,7 +65,15 @@ flutter build apk --dart-define=API_URL=https://api.yourdomain.com   # release
   Test drive pretends to drive past it (20 km/h over the limit) so you can
   hear all the warnings at home.
 - **Hold and drag a point** → move it. The message that appears has **Undo**.
-- **Search a place** (for example Zakho) → pick a route → **Start**. If you
+- **Search a place** (for example Zakho) → pick a route → **Start**. The
+  first route (**Best**) is the best mix of fast, easy (few turns) and
+  short: a slightly slower way with far fewer turns, fewer bumps or fewer
+  kilometers comes first, but never one much slower than the fastest (at
+  most a tenth of the trip, or 3 minutes). Each route says what it is best
+  at (*Fastest*, *Shortest*, *Fewest turns*) and how many turns it has.
+  While driving, the card at the top shows the **next turn** (arrow, how
+  far, which road; "Then" when another turn follows right after) and under
+  it the trip: time left, distance, arrival time, and **End**. If you
   leave the route for 10 seconds while driving, the voice says so and a new
   route to the same place is found from where you are (back to the road, or
   a different way). It tries again at most every 30 seconds. Without

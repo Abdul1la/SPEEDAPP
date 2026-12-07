@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -20,6 +21,7 @@ import 'package:new_project/theme/app_theme.dart';
 import 'package:new_project/utils/geo.dart';
 import 'package:new_project/widgets/hud.dart';
 import 'package:new_project/widgets/route_sheet.dart';
+import 'package:new_project/widgets/ui.dart';
 // ignore: depend_on_referenced_packages
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 // ignore: depend_on_referenced_packages
@@ -51,6 +53,10 @@ class _FakeMaps extends GoogleMapsFlutterPlatform {
 
   /// The pins on the map now.
   final markerIds = <String>{};
+
+  /// Taps and held fingers on the map, as the real map reports them.
+  final taps = StreamController<MapTapEvent>.broadcast();
+  final longPresses = StreamController<MapLongPressEvent>.broadcast();
 
   @override
   Widget buildViewWithConfiguration(
@@ -182,10 +188,10 @@ class _FakeMaps extends GoogleMapsFlutterPlatform {
   Stream<PointOfInterestTapEvent> onPointOfInterestTap({required int mapId}) =>
       const Stream.empty();
   @override
-  Stream<MapTapEvent> onTap({required int mapId}) => const Stream.empty();
+  Stream<MapTapEvent> onTap({required int mapId}) => taps.stream;
   @override
   Stream<MapLongPressEvent> onLongPress({required int mapId}) =>
-      const Stream.empty();
+      longPresses.stream;
   @override
   Stream<ClusterTapEvent> onClusterTap({required int mapId}) =>
       const Stream.empty();
@@ -385,6 +391,86 @@ void main() {
     expect(find.text('To Semel'), findsNothing);
   });
 
+  testWidgets('Go in search: the best route starts at once', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final app = await _openMap(tester, server: _routesServer());
+    await tester.tap(find.bySemanticsLabel('Search places'));
+    await tester.pumpAndSettle();
+    final go = find.bySemanticsLabel('Go to Semel');
+    await tester.scrollUntilVisible(
+      go,
+      300,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(go);
+    await tester.pumpAndSettle();
+    // Driving there: no routes to choose from, no Start to tap.
+    expect(app.destination?.name, 'Semel');
+    expect(app.routeActive, isTrue);
+    expect(find.text('Start'), findsNothing);
+    semantics.dispose();
+  });
+
+  testWidgets('tap the map: go there, or add a camera or a bump there', (
+    tester,
+  ) async {
+    final app = await _openMap(tester, server: _routesServer());
+    const spot = LatLng(36.8700, 42.9950);
+
+    // A tap: the menu, named after what is there. The map stops following
+    // me and puts the spot in its middle, with a pin on it.
+    _maps.taps.add(MapTapEvent(0, spot));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Mazi Mall'), findsOneWidget);
+    expect(find.text('Go here'), findsOneWidget);
+    expect(find.text('Add camera'), findsOneWidget);
+    expect(_maps.markerIds, contains('_picked'));
+    expect(find.byTooltip('Follow me'), findsOneWidget);
+    expect(
+      _maps.cameraMoves.last.toJson(),
+      CameraUpdate.newLatLng(spot).toJson(),
+    );
+
+    // Add bump: the new point's form, there, already a speed bump.
+    await tester.tap(find.text('Add bump'));
+    await tester.pumpAndSettle();
+    expect(find.text('New warning point'), findsOneWidget);
+    expect(_maps.markerIds, isNot(contains('_picked')));
+    expect(
+      tester
+          .widget<SegmentedControl<PointType>>(
+            find.byType(SegmentedControl<PointType>),
+          )
+          .value,
+      PointType.bump,
+    );
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(find.text('New warning point'), findsNothing);
+
+    // A finger held there: the same menu. Go here: the ways to the spot.
+    _maps.longPresses.add(MapLongPressEvent(0, spot));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Go here'));
+    await tester.pumpAndSettle();
+    expect(find.text('To Mazi Mall'), findsOneWidget);
+    expect((app.destination!.lat, app.destination!.lng), (36.87, 42.995));
+    expect(_maps.markerIds, contains('_destination'));
+    expect(_maps.markerIds, isNot(contains('_picked')));
+
+    // Closed without picking anything: nothing changes.
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    _maps.taps.add(MapTapEvent(0, spot));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(find.text('Go here'), findsNothing);
+    expect(app.destination, isNull);
+    expect(_maps.markerIds, isNot(contains('_picked')));
+  });
+
   testWidgets('choosing a route: no camera or bump pins over the routes', (
     tester,
   ) async {
@@ -460,22 +546,50 @@ void main() {
     expect(find.byType(SearchScreen), findsOneWidget);
   });
 
-  testWidgets('13-inch iPad: the panels in a side column, the map beside', (
+  testWidgets('13-inch iPad: cards on the leading side, the map around', (
     tester,
   ) async {
     await _openMap(tester, size: const Size(1376, 1032));
     expect(tester.takeException(), isNull);
     const column = 12 + 440.0; // margin + column width
-    // Search, the speedometer row and the drive bar keep to the column.
-    expect(tester.getRect(find.text('Where to?')).right, lessThan(column));
-    expect(tester.getRect(find.text('Add')).right, lessThan(column));
+    // What to know on the leading side: search at the top, the
+    // speedometer and the next camera at the bottom.
+    final search = tester.getRect(find.text('Where to?'));
+    final gauge = tester.getRect(find.byType(SpeedGauge));
+    for (final r in [search, gauge]) {
+      expect(r.left, greaterThanOrEqualTo(12));
+      expect(r.right, lessThan(column));
+    }
+    expect(search.top, lessThan(100));
+    expect(gauge.bottom, greaterThan(1032 - 200));
+    // What to tap on the far side: Add, big, in the bottom corner.
+    final add = tester.getRect(find.bySemanticsLabel(RegExp('^Add a camera')));
+    expect(add.right, closeTo(1376 - 12, 1));
+    expect(add.bottom, closeTo(1032 - 12, 1));
+    expect(add.height, greaterThanOrEqualTo(56));
+    // Between them, the map: a touch there reaches it.
+    final between = Offset(200, (search.bottom + gauge.top) / 2);
     expect(
-      tester.getRect(find.byTooltip('Following you')).right,
-      lessThanOrEqualTo(column),
+      tester
+          .hitTestOnBinding(between)
+          .path
+          .any(
+            (e) => e.target == tester.renderObject(find.byType(_FakeMapView)),
+          ),
+      isTrue,
     );
-    // The car is followed in the map beside the column.
+    // The map buttons: at the map's far edge, halfway down the space
+    // above Add.
+    final follow = tester.getRect(find.byTooltip('Following you'));
+    expect(follow.right, greaterThan(1376 - 12 - 60));
+    expect(follow.right, lessThanOrEqualTo(1376 - 12));
+    final mute = tester.getRect(find.byTooltip('Mute'));
+    expect((mute.top + follow.bottom) / 2, closeTo(add.top / 2, 2));
+    expect(follow.bottom, lessThan(add.top));
+    // The car is followed in the map between the cards and the buttons.
     final map = tester.widget<GoogleMap>(find.byType(GoogleMap));
     expect(map.padding.left, column + 8);
+    expect(map.padding.right, greaterThanOrEqualTo(1376 - follow.left));
   });
 
   testWidgets('phone: the panels across the screen, as before', (tester) async {
@@ -486,7 +600,7 @@ void main() {
     expect(tester.getRect(find.text('Add')).right, greaterThan(300));
   });
 
-  testWidgets('13-inch iPad: the routes card floats in the side column', (
+  testWidgets('13-inch iPad: the ways to go in a card under From/To', (
     tester,
   ) async {
     final app = await _openMap(
@@ -497,11 +611,15 @@ void main() {
     await _chooseRouteToSemel(tester);
     expect(tester.takeException(), isNull);
     expect(find.text('To Semel'), findsOneWidget);
+    // Under From/To, on the leading side; no speedometer meanwhile.
     final card = tester.getRect(find.byType(RoutePanel));
-    expect(card.left, 12);
-    expect(card.width, 440);
+    expect(card.left, greaterThanOrEqualTo(12));
+    expect(card.right, lessThanOrEqualTo(12 + 440));
+    expect(card.top, greaterThan(tester.getRect(find.text('Semel')).bottom));
     expect(card.bottom, lessThanOrEqualTo(1376 - 12));
-    // The routes fit in the map beside the card, not under it.
+    expect(find.byType(SpeedGauge), findsNothing);
+    expect(find.text('Start').hitTestable(), findsWidgets);
+    // The routes fit in the map beside the sidebar, not under it.
     final map = tester.widget<GoogleMap>(find.byType(GoogleMap));
     expect(map.padding.left, 12 + 440.0 + 8);
     expect(map.padding.bottom, lessThan(100));
@@ -541,6 +659,22 @@ String _encode(List<(double, double)> path) {
 
 /// A server that knows one way to anywhere: straight there.
 http.Client _routesServer() => MockClient((request) async {
+  // A spot tapped on the map: a mall is there.
+  if (request.url.path == '/v1/places/at') {
+    return http.Response(
+      jsonEncode({
+        'place': {
+          'id': 'N9',
+          'name': 'Mazi Mall',
+          'address': 'Duhok, Iraq',
+          'lat': 36.8701,
+          'lng': 42.9951,
+          'kind': 'mall',
+        },
+      }),
+      200,
+    );
+  }
   if (request.url.path != '/v1/routes') return http.Response('{}', 404);
   final from = request.url.queryParameters['from']!.split(',');
   final to = request.url.queryParameters['to']!.split(',');

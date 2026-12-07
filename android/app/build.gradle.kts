@@ -53,3 +53,9 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // GoogleApiAvailability: whether Google's map can be shown here (see
+    // MainActivity). Already in the app through the Google Maps plugin.
+    implementation("com.google.android.gms:play-services-base:18.9.0")
+}

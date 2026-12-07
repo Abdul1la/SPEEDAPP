@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../app_controller.dart';
 import '../models/route_plan.dart';
+import '../models/route_rank.dart';
 import '../models/speed_point.dart';
 import '../screens/route_details_screen.dart';
 import '../screens/search_screen.dart';
@@ -28,7 +29,8 @@ const routeSheetHeight = 0.52;
 /// (here or on a route's details page), [onClose] for the close button.
 ///
 /// On tablets it is a [floating] card in the side column instead: rounded
-/// all round, as tall as [maxHeight] allows.
+/// all round, as tall as [maxHeight] allows. [embedded] in a panel that
+/// draws its own background (the tablet sidebar), it is just the content.
 class RoutePanel extends StatelessWidget {
   const RoutePanel({
     super.key,
@@ -36,6 +38,7 @@ class RoutePanel extends StatelessWidget {
     required this.onStart,
     required this.onClose,
     this.floating = false,
+    this.embedded = false,
     this.maxHeight,
   });
 
@@ -45,6 +48,9 @@ class RoutePanel extends StatelessWidget {
 
   /// A card floating over the map (tablets), not a panel along the bottom.
   final bool floating;
+
+  /// Only the content, for a panel with its own background.
+  final bool embedded;
 
   /// The most it may grow to; by default [routeSheetHeight] of the screen.
   final double? maxHeight;
@@ -67,6 +73,7 @@ class RoutePanel extends StatelessWidget {
           if (pos != null)
             '${formatDistance(distanceMeters(pos.lat, pos.lng, dest.lat, dest.lng))} away',
         ].join(' · ');
+        if (embedded) return _options(context, dest, options, about);
         return Container(
           constraints: BoxConstraints(maxHeight: maxHeight),
           clipBehavior: floating ? Clip.antiAlias : Clip.none,
@@ -101,82 +108,105 @@ class RoutePanel extends StatelessWidget {
     Place dest,
     List<RouteOption> options,
     String about,
-  ) => Column(
-    mainAxisSize: MainAxisSize.min,
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(
-          Space.xl,
-          Space.lg,
-          Space.xl,
-          Space.md,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SheetHeader(title: 'To ${dest.name}', onClose: onClose),
-            const SizedBox(height: 3),
-            // One line, so the ways below keep their room.
-            Text(
-              options.length == 1 ? about : '$about · ${options.length} ways',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 14,
-                color: context.palette.textSecondary,
+  ) {
+    // Embedded: in line with the cards above it in the sidebar.
+    final side = embedded ? 0.0 : Space.xl;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: embedded
+              ? const EdgeInsets.fromLTRB(
+                  Space.md,
+                  Space.lg,
+                  Space.xs,
+                  Space.md,
+                )
+              : const EdgeInsets.fromLTRB(
+                  Space.xl,
+                  Space.lg,
+                  Space.xl,
+                  Space.md,
+                ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SheetHeader(title: 'To ${dest.name}', onClose: onClose),
+              const SizedBox(height: 3),
+              // One line, so the ways below keep their room.
+              Text(
+                options.length == 1 ? about : '$about · ${options.length} ways',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 14,
+                  color: context.palette.textSecondary,
+                ),
               ),
-            ),
-          ],
-        ),
-      ),
-      Flexible(
-        child: ListView.separated(
-          shrinkWrap: true,
-          padding: const EdgeInsets.symmetric(horizontal: Space.xl),
-          itemCount: options.length,
-          separatorBuilder: (_, _) => const SizedBox(height: Space.sm),
-          itemBuilder: (context, i) => _RouteCard(
-            option: options[i],
-            fastest: i == 0 && options.length > 1,
-            selected: i == app.selectedRoute,
-            onTap: () => app.selectRoute(i),
-            onDetails: () async {
-              app.selectRoute(i);
-              final start = await showRouteDetails(context, app, i);
-              if (start && context.mounted) onStart();
-            },
+            ],
           ),
         ),
-      ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(
-          Space.xl,
-          Space.md,
-          Space.xl,
-          Space.lg,
+        Flexible(
+          child: ListView.separated(
+            shrinkWrap: true,
+            padding: EdgeInsets.symmetric(horizontal: side),
+            itemCount: options.length,
+            separatorBuilder: (_, _) => const SizedBox(height: Space.sm),
+            itemBuilder: (context, i) => _RouteCard(
+              option: options[i],
+              best: i == 0 && options.length > 1,
+              tags: routeTags(options, i),
+              showTurns: options.every((o) => o.steps.isNotEmpty),
+              selected: i == app.selectedRoute,
+              onTap: () => app.selectRoute(i),
+              onDetails: () async {
+                app.selectRoute(i);
+                final start = await showRouteDetails(context, app, i);
+                if (start && context.mounted) onStart();
+              },
+            ),
+          ),
         ),
-        child: FilledButton.icon(
-          onPressed: onStart,
-          icon: const Icon(Icons.navigation_rounded),
-          label: const Text('Start'),
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            side,
+            Space.md,
+            side,
+            embedded ? Space.sm : Space.lg,
+          ),
+          child: FilledButton.icon(
+            onPressed: onStart,
+            icon: const Icon(Icons.navigation_rounded),
+            label: const Text('Start'),
+          ),
         ),
-      ),
-    ],
-  );
+      ],
+    );
+  }
 }
 
 class _RouteCard extends StatelessWidget {
   const _RouteCard({
     required this.option,
-    required this.fastest,
+    required this.best,
+    required this.tags,
+    required this.showTurns,
     required this.selected,
     required this.onTap,
     required this.onDetails,
   });
 
   final RouteOption option;
-  final bool fastest;
+
+  /// The way the app suggests (fast, few turns and short together).
+  final bool best;
+
+  /// What this way is best at among the ways.
+  final Set<RouteTag> tags;
+
+  /// Every way has its steps, so the turns are known.
+  final bool showTurns;
   final bool selected;
   final VoidCallback onTap;
   final VoidCallback onDetails;
@@ -186,6 +216,11 @@ class _RouteCard extends StatelessWidget {
     final p = context.palette;
     final none =
         option.cameras == 0 && option.bumps == 0 && option.mobiles == 0;
+    // "via Zakho Road · 12 turns": the turns show how easy the way is.
+    final via = [
+      if (option.summary.isNotEmpty) 'via ${option.summary}',
+      if (showTurns) turnsLabel(option.turns),
+    ].join(' · ');
     return Semantics(
       selected: selected,
       button: true,
@@ -225,7 +260,7 @@ class _RouteCard extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                if (fastest)
+                if (best)
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
@@ -236,7 +271,7 @@ class _RouteCard extends StatelessWidget {
                       borderRadius: BorderRadius.circular(20),
                     ),
                     child: Text(
-                      'Fastest',
+                      'Best',
                       style: TextStyle(
                         color: p.success,
                         fontWeight: FontWeight.w600,
@@ -246,10 +281,23 @@ class _RouteCard extends StatelessWidget {
                   ),
               ],
             ),
-            if (option.summary.isNotEmpty) ...[
+            if (tags.isNotEmpty) ...[
               const SizedBox(height: 2),
               Text(
-                'via ${option.summary}',
+                tags.map((t) => t.label).join(' · '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: p.success,
+                ),
+              ),
+            ],
+            if (via.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(
+                via,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 14, color: p.textSecondary),

@@ -7,9 +7,11 @@ import 'package:flutter/services.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../app_controller.dart';
+import '../map/map_engine.dart';
 import '../map/map_styles.dart';
 import '../map/car_turn.dart';
 import '../map/marker_icons.dart';
+import '../map/osm_map.dart';
 import '../map/visible_pins.dart';
 import '../models/app_settings.dart';
 import '../models/route_plan.dart';
@@ -21,8 +23,10 @@ import '../theme/app_theme.dart';
 import '../utils/geo.dart';
 import '../utils/layout.dart';
 import '../widgets/hud.dart';
+import '../widgets/nav_banner.dart';
 import '../widgets/point_editor.dart';
 import '../widgets/route_sheet.dart';
+import '../widgets/spot_actions.dart';
 import '../widgets/ui.dart';
 import 'search_screen.dart';
 import 'settings_screen.dart';
@@ -95,7 +99,7 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
     ),
   ];
 
-  /// Height of everything at the bottom (messages show above it).
+  /// Phones: height of everything at the bottom (messages show above it).
   double _bottomHeight(Palette p) =>
       _barHeight +
       Space.md +
@@ -104,7 +108,12 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
         double.infinity,
       );
 
-  GoogleMapController? _map;
+  /// The map on screen: Google's, or ours from OpenStreetMap (see
+  /// [_mapView]). Null until it is ready.
+  MapHandle? _map;
+
+  /// Whether [_map] is the OpenStreetMap one.
+  bool? _osmShown;
 
   /// The middle of the map (where "Map center" puts a new point).
   LatLng? _mapCenter;
@@ -361,27 +370,26 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
 
   void _toast(String message, {SnackBarAction? action}) {
     final bottom = MediaQuery.paddingOf(context).bottom;
-    final wide = context.isWide;
-    // Above the route panel while choosing a route, else above the bar.
+    // Phones: above the route panel while choosing a route, else above
+    // the bar.
     final panel = _planning ? _routePanelHeight : null;
     final above = panel == null
         ? bottom + _bottomHeight(context.palette) + Space.xl
-        : wide
-        // The floating route card keeps clear of the home bar.
-        ? bottom + Space.md + panel + Space.md
         : panel + Space.md;
-    // Tablets: in the side column, like the other panels.
-    final end = wide
-        ? MediaQuery.sizeOf(context).width - Space.md - context.panelWidth
-        : Space.md;
+    // Tablets: at the bottom of the map, between the speedometer and the
+    // Add button.
+    final margin = context.isWide
+        ? EdgeInsetsDirectional.fromSTEB(
+            Space.md + context.panelWidth + Space.md,
+            0,
+            Space.md + _fabWidth + Space.md,
+            bottom + Space.md,
+          )
+        : EdgeInsetsDirectional.fromSTEB(Space.md, 0, Space.md, above);
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
-        SnackBar(
-          content: Text(message),
-          action: action,
-          margin: EdgeInsetsDirectional.fromSTEB(Space.md, 0, end, above),
-        ),
+        SnackBar(content: Text(message), action: action, margin: margin),
       );
   }
 
@@ -397,6 +405,7 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
     LatLng? at,
     PointPlace place = PointPlace.mapSpot,
     bool fromLongPress = true,
+    PointType initialType = PointType.camera,
   }) async {
     // Only a real GPS fix counts as "my location" (not a saved old one).
     final pos = app.livePosition;
@@ -412,6 +421,7 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
       myLocation: pos == null ? null : (lat: pos.lat, lng: pos.lng),
       place: place,
       fromLongPress: fromLongPress,
+      initialType: initialType,
       myCourse: app.course,
       presetDirection: driving && place == PointPlace.myLocation,
     );
@@ -504,15 +514,20 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
   // ---- Search and directions -------------------------------------------
 
   Future<void> _openSearch() async {
-    final place = await showPlaceSearch(context, app);
-    if (place == null || !mounted) return;
-    await _planTo(place);
+    final choice = await showPlaceSearch(context, app);
+    if (choice == null || !mounted) return;
+    await _planTo(choice.place, start: choice.go);
   }
+
+  /// Driving at least this fast, a picked place's best route starts right
+  /// away: no Start to tap while driving.
+  static const _startAtOnceKmh = 15.0;
 
   /// Gets the ways to drive to [place] and shows them, with the route panel
   /// at the bottom (Start or close it). The map stays free to move: the
-  /// panel is part of this screen, not a modal sheet over it.
-  Future<void> _planTo(Place place) async {
+  /// panel is part of this screen, not a modal sheet over it. With [start]
+  /// (Go in search), or while driving, the best way starts right away.
+  Future<void> _planTo(Place place, {bool start = false}) async {
     if (app.isSimulating) app.stopSimulation();
     _stopBackToCar();
     setState(() {
@@ -534,6 +549,17 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
       return;
     }
     if (!mounted) return;
+    final driving = (app.livePosition?.speedKmh ?? 0) >= _startAtOnceKmh;
+    if (start || driving) {
+      setState(() {
+        _loadingRoute = false;
+        _planning = false;
+        _routePanelHeight = null;
+      });
+      app.startRoute();
+      _recenter();
+      return;
+    }
     setState(() {
       _loadingRoute = false;
       _follow = false;
@@ -706,17 +732,26 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
                 listenable: _mapInputs,
                 builder: (context, _) => _buildMap(),
               ),
-              ListenableBuilder(
-                listenable: app,
-                builder: (context, _) => RepaintBoundary(child: _buildTop()),
-              ),
-              if (_planning)
-                _buildRoutePanel()
-              else
+              // Tablets and car screens: cards floating on the leading
+              // side, the map buttons at the map's far edge.
+              if (context.isWide)
                 ListenableBuilder(
                   listenable: app,
-                  builder: (context, _) => _buildBottom(),
+                  builder: (context, _) => _buildWide(),
+                )
+              else ...[
+                ListenableBuilder(
+                  listenable: app,
+                  builder: (context, _) => RepaintBoundary(child: _buildTop()),
                 ),
+                if (_planning)
+                  _buildRoutePanel()
+                else
+                  ListenableBuilder(
+                    listenable: app,
+                    builder: (context, _) => _buildBottom(),
+                  ),
+              ],
             ],
           ),
         ),
@@ -724,14 +759,10 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
     );
   }
 
-  /// While choosing a route: the ways to go, at the bottom. It slides up
-  /// when it opens; its height keeps the routes on the map clear of it.
-  /// On tablets it is a card in the side column instead, under the From/To
-  /// card, and the routes fit in the map beside it.
+  /// Phones, while choosing a route: the ways to go, at the bottom. It
+  /// slides up when it opens; its height keeps the routes on the map clear
+  /// of it. (Tablets: a card on the leading side, see [_buildWide].)
   Widget _buildRoutePanel() {
-    final wide = context.isWide;
-    final size = MediaQuery.sizeOf(context);
-    final insets = MediaQuery.paddingOf(context);
     final panel = TweenAnimationBuilder<double>(
       tween: Tween(begin: 1, end: 0),
       duration: const Duration(milliseconds: 280),
@@ -744,54 +775,29 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
           app: app,
           onStart: _startPlannedRoute,
           onClose: _cancelPlanning,
-          floating: wide,
-          // The column's height below the From/To card (about 140).
-          maxHeight: wide
-              ? size.height - insets.vertical - 140 - Space.md * 2
-              : null,
         ),
       ),
     );
-    if (!wide) {
-      return Positioned(left: 0, right: 0, bottom: 0, child: panel);
-    }
-    return PositionedDirectional(
-      start: Space.md,
-      width: context.panelWidth,
-      bottom: 0,
-      child: SafeArea(
-        top: false,
-        minimum: const EdgeInsets.only(bottom: Space.md),
-        child: panel,
-      ),
-    );
+    return Positioned(left: 0, right: 0, bottom: 0, child: panel);
   }
 
-  /// Tablets: the panels float in a column on the leading side, so the
-  /// map's middle (the car, or the routes being chosen) is the space beside
-  /// it. The car sits a little low, to show more road ahead.
+  /// Tablets: the cards are on the leading side and the map buttons and
+  /// Add at the far edge, so the map's middle (the car, or the routes being
+  /// chosen) is the space between them, and the map's credit line stays
+  /// clear of Add. The car sits a little low, to show more road ahead.
   EdgeInsets _sideColumnPadding(EdgeInsets insets) {
     final column = Space.md + context.panelWidth + Space.sm;
+    final buttons = _planning ? 0.0 : Space.md + _fabWidth + Space.sm;
     final rtl = Directionality.of(context) == TextDirection.rtl;
     return EdgeInsets.only(
-      left: rtl ? 0 : column,
-      right: rtl ? column : 0,
+      left: rtl ? buttons : column,
+      right: rtl ? column : buttons,
       top:
           insets.top +
           (_planning ? Space.md : MediaQuery.sizeOf(context).height * 0.15),
       bottom: insets.bottom + Space.md,
     );
   }
-
-  /// The top and bottom panels: full width on phones; on tablets as wide
-  /// as the side column, at its [alignment] (top or bottom of the column).
-  Widget _inSideColumn(AlignmentDirectional alignment, Widget child) =>
-      context.isWide
-      ? Align(
-          alignment: alignment,
-          child: SizedBox(width: context.panelWidth, child: child),
-        )
-      : child;
 
   Widget _buildMap() {
     final insets = MediaQuery.paddingOf(context);
@@ -851,6 +857,23 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
       );
     }
 
+    final picked = _pickedSpot;
+    if (picked != null) {
+      markers.add(
+        Marker(
+          markerId: const MarkerId('_picked'),
+          position: picked,
+          icon:
+              _icons.destination ??
+              BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
+          anchor: _icons.destination != null
+              ? MarkerIcons.destinationAnchor
+              : const Offset(0.5, 1),
+          zIndexInt: 9,
+        ),
+      );
+    }
+
     final circles = <Circle>{
       if (active != null)
         Circle(
@@ -890,18 +913,8 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
           });
         }
       },
-      child: GoogleMap(
-        initialCameraPosition: pos != null
-            ? CameraPosition(target: LatLng(pos.lat, pos.lng), zoom: 16)
-            : _fallbackCamera,
-        style: mapStyleFor(app.settings.mapLook, Theme.of(context).brightness),
-        // The car marker shows where I am (not Google's blue dot).
-        myLocationEnabled: false,
-        myLocationButtonEnabled: false,
-        zoomControlsEnabled: false,
-        mapToolbarEnabled: false,
-        compassEnabled: false,
-        buildingsEnabled: false,
+      child: _mapView(
+        pos: pos,
         markers: markers,
         circles: circles,
         polylines: polylines,
@@ -917,16 +930,128 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
                           MediaQuery.sizeOf(context).height * routeSheetHeight
                     : insets.bottom + _panelHeight + Space.xl,
               ),
-        onMapCreated: (c) {
-          _map = c;
-          final pt = app.position;
-          if (pt != null) _moveCameraTo(pt.lat, pt.lng, pt.speedKmh);
-        },
-        onCameraMove: (camera) => _mapCenter = camera.target,
-        onCameraIdle: _loadVisibleArea,
-        onLongPress: (latLng) => _openEditor(at: latLng),
       ),
     );
+  }
+
+  /// Google's map, or ours drawn from OpenStreetMap where Google's can't be
+  /// shown: car screens without Google Play services, such as BYD's (see
+  /// [MapEngine]), or when chosen in Settings. Both get the same pins,
+  /// lines and camera moves.
+  Widget _mapView({
+    required DriveSample? pos,
+    required Set<Marker> markers,
+    required Set<Circle> circles,
+    required Set<Polyline> polylines,
+    required EdgeInsets padding,
+  }) {
+    final start = pos != null
+        ? CameraPosition(target: LatLng(pos.lat, pos.lng), zoom: 16)
+        : _fallbackCamera;
+    final osm = MapEngine.drawsMapItself(app.settings.mapSource);
+    if (osm != _osmShown) {
+      // The other map is going: no camera moves until the new one is ready.
+      _osmShown = osm;
+      _map = null;
+    }
+    if (osm) {
+      return OsmMap(
+        key: const ValueKey('osm'),
+        initialCameraPosition: start,
+        look: app.settings.mapLook,
+        tiles: MapEngine.tilesFor(app.settings.mapSource),
+        markers: markers,
+        circles: circles,
+        polylines: polylines,
+        padding: padding,
+        onMapCreated: _onMapCreated,
+        onCameraMove: _onCameraMove,
+        onCameraIdle: _loadVisibleArea,
+        onTap: _onMapTap,
+        onLongPress: _onMapLongPress,
+      );
+    }
+    return GoogleMap(
+      key: const ValueKey('google'),
+      initialCameraPosition: start,
+      style: mapStyleFor(app.settings.mapLook, Theme.of(context).brightness),
+      // The car marker shows where I am (not Google's blue dot).
+      myLocationEnabled: false,
+      myLocationButtonEnabled: false,
+      zoomControlsEnabled: false,
+      mapToolbarEnabled: false,
+      compassEnabled: false,
+      buildingsEnabled: false,
+      markers: markers,
+      circles: circles,
+      polylines: polylines,
+      padding: padding,
+      onMapCreated: (c) => _onMapCreated(GoogleMapHandle(c)),
+      onCameraMove: _onCameraMove,
+      onCameraIdle: _loadVisibleArea,
+      onTap: _onMapTap,
+      onLongPress: _onMapLongPress,
+    );
+  }
+
+  void _onMapCreated(MapHandle map) {
+    _map = map;
+    final pt = app.position;
+    if (pt != null) _moveCameraTo(pt.lat, pt.lng, pt.speedKmh);
+  }
+
+  void _onCameraMove(CameraPosition camera) => _mapCenter = camera.target;
+
+  /// A tap on the map itself (not on a pin or a route line): what to do
+  /// there (see [_openSpotMenu]).
+  void _onMapTap(LatLng at) => _openSpotMenu(at);
+
+  /// A finger held on the map: the same menu.
+  void _onMapLongPress(LatLng at) => _openSpotMenu(at);
+
+  /// The spot whose menu is open, marked with a pin.
+  LatLng? _pickedSpot;
+
+  /// Menu for a spot on the map: Go here, Add camera, Add bump. The map
+  /// stops following the car and puts the spot in its middle, with a pin
+  /// on it, so the menu doesn't hide it.
+  Future<void> _openSpotMenu(LatLng at) async {
+    if (_pickedSpot != null) return; // a second tap before the menu opened
+    _stopBackToCar();
+    setState(() {
+      _pickedSpot = at;
+      _follow = false;
+      _overview = false;
+    });
+    _map?.animateCamera(CameraUpdate.newLatLng(at));
+    // Named while the menu is open (a shop, a street, or "Dropped pin").
+    final place = app.placeAt(at.latitude, at.longitude);
+    final action = await showSpotActions(
+      context,
+      app,
+      lat: at.latitude,
+      lng: at.longitude,
+      place: place,
+    );
+    if (!mounted) return;
+    setState(() => _pickedSpot = null);
+    switch (action) {
+      case SpotAction.goHere:
+        // Usually named by now; the spinner shows if not.
+        setState(() => _loadingRoute = true);
+        final to = await place;
+        if (mounted) await _planTo(to);
+      case SpotAction.addCamera || SpotAction.addBump:
+        await _openEditor(
+          at: at,
+          initialType: action == SpotAction.addBump
+              ? PointType.bump
+              : PointType.camera,
+        );
+        if (mounted) _countBackToCar();
+      case null:
+        _countBackToCar();
+    }
   }
 
   // Route lines, made again only when the routes or the chosen one change.
@@ -949,23 +1074,36 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
     _linesSelected = app.selectedRoute;
     _linesPalette = p;
     _lines.removeWhere((r, _) => !options.contains(r));
+    // Each line has a darker edge under it (a casing), so it stands out
+    // from the roads on light and dark maps alike. The chosen way is on
+    // top, the others under it.
+    Polyline line(int i, {required bool casing}) {
+      final chosen = i == app.selectedRoute;
+      final color = chosen ? p.primary : p.textTertiary;
+      return Polyline(
+        polylineId: PolylineId(casing ? 'route${i}_edge' : 'route$i'),
+        points: _lineFor(options[i]),
+        color: casing
+            ? Color.alphaBlend(Colors.black.withValues(alpha: 0.4), color)
+            : chosen
+            ? color
+            : color.withValues(alpha: 0.85),
+        width: (chosen ? 7 : 5) + (casing ? 4 : 0),
+        zIndex: (chosen ? 3 : 1) - (casing ? 1 : 0),
+        consumeTapEvents: true,
+        onTap: () => app.selectRoute(i),
+        startCap: Cap.roundCap,
+        endCap: Cap.roundCap,
+        jointType: JointType.round,
+      );
+    }
+
     return _polylines = <Polyline>{
       for (var i = 0; i < options.length; i++)
-        if (!app.routeActive || i == app.selectedRoute)
-          Polyline(
-            polylineId: PolylineId('route$i'),
-            points: _lineFor(options[i]),
-            color: i == app.selectedRoute
-                ? p.primary
-                : p.textTertiary.withValues(alpha: 0.8),
-            width: i == app.selectedRoute ? 7 : 5,
-            zIndex: i == app.selectedRoute ? 2 : 1,
-            consumeTapEvents: true,
-            onTap: () => app.selectRoute(i),
-            startCap: Cap.roundCap,
-            endCap: Cap.roundCap,
-            jointType: JointType.round,
-          ),
+        if (!app.routeActive || i == app.selectedRoute) ...[
+          line(i, casing: true),
+          line(i, casing: false),
+        ],
     };
   }
 
@@ -1017,7 +1155,10 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
     return marker;
   }
 
-  Widget _buildTop() {
+  /// What goes at the top: the [header] (search, the route being driven,
+  /// or from/to while choosing), a [notice] under it, and a [status] chip
+  /// above it.
+  ({Widget header, Widget? notice, Widget? status}) _topParts() {
     final p = context.palette;
     final active = app.active;
 
@@ -1028,9 +1169,10 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
     final Widget header;
     var searchBar = false;
     if (app.routeActive && app.destination != null) {
-      header = _RouteBanner(
+      header = NavBanner(
         key: const ValueKey('route'),
         app: app,
+        radius: _cardRadius,
         onEnd: app.endRoute,
         onReroute: _reroute,
       );
@@ -1120,34 +1262,39 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
         : app.locationStatus == LocationStatus.ok && app.livePosition == null
         ? StatusChip(color: p.warning, label: 'Finding GPS…')
         : null;
+    return (header: header, notice: notice, status: status);
+  }
 
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(Space.md, Space.sm, Space.md, 0),
-        // Tablets: at the top of the side column, not across the screen.
-        child: _inSideColumn(
-          AlignmentDirectional.topStart,
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (status != null) ...[
-                Align(alignment: Alignment.centerLeft, child: status),
-                const SizedBox(height: Space.sm),
-              ],
-              _popIn(header),
-              _popIn(
-                notice == null
-                    ? const SizedBox.shrink(key: ValueKey('no-notice'))
-                    : Padding(
-                        key: notice.key,
-                        padding: const EdgeInsets.only(top: Space.sm),
-                        child: notice,
-                      ),
-              ),
-            ],
-          ),
+  /// Phones: the top parts across the top of the screen.
+  Widget _buildTop() => SafeArea(
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(Space.md, Space.sm, Space.md, 0),
+      child: _topColumn(_topParts()),
+    ),
+  );
+
+  /// The status chip, the header, and the notice under it.
+  Widget _topColumn(({Widget header, Widget? notice, Widget? status}) top) {
+    final (:header, :notice, :status) = top;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (status != null) ...[
+          Align(alignment: AlignmentDirectional.centerStart, child: status),
+          const SizedBox(height: Space.sm),
+        ],
+        _popIn(header),
+        _popIn(
+          notice == null
+              ? const SizedBox.shrink(key: ValueKey('no-notice'))
+              : Padding(
+                  key: notice.key,
+                  padding: const EdgeInsets.only(top: Space.sm),
+                  child: notice,
+                ),
         ),
-      ),
+      ],
     );
   }
 
@@ -1172,16 +1319,15 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
     child: child,
   );
 
+  /// Phones: the speedometer and the map buttons, and the drive bar under
+  /// them.
   Widget _buildBottom() {
     final p = context.palette;
     final pos = app.position;
     final active = app.active;
-    // Tablets: the gauge, the buttons and the bar keep to the side column.
-    final wide = context.isWide;
     return PositionedDirectional(
       start: Space.md,
-      end: wide ? null : Space.md,
-      width: wide ? context.panelWidth : null,
+      end: Space.md,
       bottom: 0,
       child: SafeArea(
         top: false,
@@ -1209,23 +1355,163 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
               ],
             ),
             const SizedBox(height: Space.md),
-            Frosted(
-              radius: _cardRadius,
-              padding: const EdgeInsets.all(10),
-              child: SizedBox(
-                height: _barHeight - 20,
-                child: Row(
-                  children: [
-                    Expanded(child: _DriveInfo(app: app)),
-                    const SizedBox(width: Space.sm),
-                    _AddButton(height: _barHeight - 20, onTap: _openAdd),
-                  ],
-                ),
-              ),
-            ),
+            _driveBar(),
           ],
         ),
       ),
+    );
+  }
+
+  /// The next camera or bump (or what to do now), and Add.
+  Widget _driveBar() => Frosted(
+    radius: _cardRadius,
+    padding: const EdgeInsets.all(10),
+    child: SizedBox(
+      height: _barHeight - 20,
+      child: Row(
+        children: [
+          Expanded(child: _DriveInfo(app: app)),
+          const SizedBox(width: Space.sm),
+          _AddButton(height: _barHeight - 20, onTap: _openAdd),
+        ],
+      ),
+    ),
+  );
+
+  /// Tablets and car screens: the map fills the screen; a few cards float
+  /// over it, each only as big as what it shows, in the places drivers
+  /// know from other map apps. What to know on the leading side: at the
+  /// top where you are going (search, the next turn) and any warning; at
+  /// the bottom how you are driving (the speedometer, the next camera or
+  /// bump). What to tap on the far side: the map buttons halfway down and
+  /// Add, big, in the corner. While choosing a route, the ways to go under
+  /// From/To instead.
+  Widget _buildWide() {
+    final top = _topColumn(_topParts());
+    final Widget column = _planning
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              top,
+              const SizedBox(height: Space.sm),
+              Flexible(
+                child: _MeasureHeight(
+                  onHeight: _onRoutePanelHeight,
+                  child: TweenAnimationBuilder<double>(
+                    tween: Tween(begin: 0, end: 1),
+                    duration: const Duration(milliseconds: 280),
+                    curve: Curves.easeOutCubic,
+                    builder: (context, t, child) => Opacity(
+                      opacity: t,
+                      child: Transform.translate(
+                        offset: Offset(0, 24 * (1 - t)),
+                        child: child,
+                      ),
+                    ),
+                    child: Frosted(
+                      radius: _cardRadius,
+                      padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+                      child: RoutePanel(
+                        app: app,
+                        embedded: true,
+                        onStart: _startPlannedRoute,
+                        onClose: _cancelPlanning,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          )
+        : Column(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Room left by the speedometer; scrolls if a long notice
+              // needs more (short car screens).
+              Flexible(child: SingleChildScrollView(child: top)),
+              const SizedBox(height: Space.sm),
+              _wideDriving(),
+            ],
+          );
+    return Positioned.fill(
+      child: RepaintBoundary(
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(Space.md),
+            child: Stack(
+              children: [
+                PositionedDirectional(
+                  start: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: context.panelWidth,
+                  child: column,
+                ),
+                if (!_planning)
+                  PositionedDirectional(
+                    end: 0,
+                    top: 0,
+                    bottom: 0,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Expanded(
+                          child: Center(
+                            child: MapControlGroup(
+                              controls: _controls(context.palette),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: Space.md),
+                        SizedBox(
+                          width: _fabWidth,
+                          child: _AddButton(
+                            height: _fabHeight,
+                            onTap: _openAdd,
+                            floating: true,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  static const _wideGauge = 104.0;
+
+  /// Tablets: the Add button in the far corner.
+  static const _fabWidth = 124.0;
+  static const _fabHeight = 64.0;
+
+  /// Tablets, at the bottom of the leading side: the speedometer, and
+  /// beside it the next camera or bump (or what to do now).
+  Widget _wideDriving() {
+    final pos = app.position;
+    final active = app.active;
+    return Row(
+      children: [
+        SpeedGauge(
+          // Live speed only (an old saved position has an old speed).
+          kmh: (app.isSimulating ? pos : app.livePosition)?.speedKmh ?? 0,
+          limit: active?.point.speedLimit,
+          overLimit: active?.overLimit ?? false,
+          size: _wideGauge,
+        ),
+        const SizedBox(width: Space.md),
+        Expanded(
+          child: Frosted(
+            radius: 40,
+            padding: const EdgeInsetsDirectional.fromSTEB(12, 12, 20, 12),
+            child: SizedBox(height: 56, child: _DriveInfo(app: app)),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1520,9 +1806,16 @@ class _SearchBar extends StatelessWidget {
 
 /// The big blue Add button at the end of the bottom bar.
 class _AddButton extends StatelessWidget {
-  const _AddButton({required this.height, required this.onTap});
+  const _AddButton({
+    required this.height,
+    required this.onTap,
+    this.floating = false,
+  });
   final double height;
   final VoidCallback onTap;
+
+  /// On its own over the map (tablets): with a shadow.
+  final bool floating;
 
   @override
   Widget build(BuildContext context) {
@@ -1531,125 +1824,52 @@ class _AddButton extends StatelessWidget {
       button: true,
       label: 'Add a camera or speed bump at your location',
       excludeSemantics: true,
-      child: Material(
-        color: p.primary,
-        shape: const StadiumBorder(),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Container(
-            height: height,
-            padding: const EdgeInsetsDirectional.fromSTEB(18, 0, 22, 0),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.add_rounded, color: p.onPrimary, size: 26),
-                const SizedBox(width: 6),
-                Text(
-                  'Add',
-                  style: TextStyle(
-                    color: p.onPrimary,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 17,
-                    letterSpacing: -0.2,
+      child: DecoratedBox(
+        // On its own over the map: a soft glow of its own color.
+        decoration: ShapeDecoration(
+          shape: const StadiumBorder(),
+          shadows: [
+            if (floating)
+              BoxShadow(
+                color: p.primary.withValues(alpha: 0.35),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+          ],
+        ),
+        child: Material(
+          color: p.primary,
+          shape: const StadiumBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: Container(
+              height: height,
+              padding: const EdgeInsetsDirectional.fromSTEB(18, 0, 22, 0),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.add_rounded, color: p.onPrimary, size: 26),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      'Add',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: p.onPrimary,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 17,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// While driving a route: where to, how far, when I'll arrive.
-class _RouteBanner extends StatelessWidget {
-  const _RouteBanner({
-    super.key,
-    required this.app,
-    required this.onEnd,
-    required this.onReroute,
-  });
-
-  final AppController app;
-  final VoidCallback onEnd;
-  final VoidCallback onReroute;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    final dest = app.destination!;
-    final left = app.remainingM;
-    final secs = app.remainingS;
-    final String sub;
-    if (app.rerouting) {
-      sub = 'Finding a new route…';
-    } else if (app.offRoute) {
-      sub = 'You left the route';
-    } else if (left == null || secs == null) {
-      sub = dest.address;
-    } else {
-      final arrive = DateTime.now().add(Duration(seconds: secs));
-      final hh = arrive.hour.toString().padLeft(2, '0');
-      final mm = arrive.minute.toString().padLeft(2, '0');
-      sub =
-          '${formatDistance(left)} · ${formatDuration(secs)} · arrive $hh:$mm';
-    }
-    return Frosted(
-      radius: _cardRadius,
-      padding: const EdgeInsets.fromLTRB(
-        Space.md,
-        Space.md,
-        Space.sm,
-        Space.md,
-      ),
-      child: Row(
-        children: [
-          PointBadge(
-            color: app.offRoute ? p.warning : p.primary,
-            size: 44,
-            child: const Icon(
-              Icons.flag_rounded,
-              color: Colors.white,
-              size: 22,
-            ),
-          ),
-          const SizedBox(width: Space.md),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  dest.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                    color: p.text,
-                  ),
-                ),
-                Text(
-                  sub,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: app.offRoute ? p.warning : p.textSecondary,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (app.offRoute && !app.rerouting)
-            TextButton(onPressed: onReroute, child: const Text('New route')),
-          IconButton(
-            tooltip: 'End route',
-            onPressed: onEnd,
-            icon: Icon(Icons.close_rounded, color: p.textTertiary, size: 20),
-          ),
-        ],
       ),
     );
   }

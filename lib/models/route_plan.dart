@@ -240,6 +240,30 @@ class RouteOption {
     );
   }
 
+  /// Whether (lat, lng) is within [maxM] meters of this route's line (a
+  /// camera on the route, not on a road beside it). Fast on long routes:
+  /// parts of the line far from the spot are skipped by a box check.
+  bool isNear(double lat, double lng, double maxM) {
+    if (path.isEmpty) return false;
+    if (path.length == 1) {
+      return distanceMeters(lat, lng, path.first.lat, path.first.lng) <= maxM;
+    }
+    final dLat = maxM / 111320;
+    final dLng = dLat / math.max(0.2, _cos(lat));
+    for (var i = 0; i < path.length - 1; i++) {
+      final a = path[i];
+      final b = path[i + 1];
+      if (lat < math.min(a.lat, b.lat) - dLat ||
+          lat > math.max(a.lat, b.lat) + dLat ||
+          lng < math.min(a.lng, b.lng) - dLng ||
+          lng > math.max(a.lng, b.lng) + dLng) {
+        continue;
+      }
+      if (_toSegment(lat, lng, a, b).$1 <= maxM) return true;
+    }
+    return false;
+  }
+
   /// Distance in meters from (lat, lng) to the segment a-b, and where along
   /// it (0..1) the closest spot is.
   static (double, double) _toSegment(

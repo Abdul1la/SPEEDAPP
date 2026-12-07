@@ -187,8 +187,22 @@ export interface GeoProvider {
   search(query: string, near: LatLng | null, lang: string, session?: string): Promise<Place[]>;
   /** The spot of a search result that came without one (Google); null if unknown. */
   place(id: string, lang: string, session?: string): Promise<Place | null>;
-  routes(from: LatLng, to: LatLng): Promise<RawRoute[]>;
+  /** What is at a spot tapped on the map, to name it: the nearest named
+   * thing within [SPOT_NAME_M] (a shop, a street...), else a place
+   * "Near ..." without a name; null when nothing is known around it. */
+  spotAt(at: LatLng, lang: string): Promise<Place | null>;
+  /** Ways to drive from [from] to [to]. [heading]: the way the car is
+   * driving (degrees clockwise from north), so the ways start in that
+   * direction instead of turning round (after leaving a route). */
+  routes(from: LatLng, to: LatLng, heading?: number): Promise<RawRoute[]>;
 }
+
+/** A way may start up to this many degrees off the car's heading (a
+ * GPS heading is a little off, and the road may bend). */
+export const HEADING_RANGE = 60;
+
+/** A tapped spot takes the name of something at most this far away. */
+export const SPOT_NAME_M = 150;
 
 /** Search shows places in this country only. Box: [west, south, east,
  * north] (it also covers bits of the neighbours, so results are checked by
@@ -457,6 +471,7 @@ export function osmProvider(config: { photonUrl: string; osrmUrl: string }): Geo
   };
   const searches = new TtlCache<Place[]>(10 * 60_000, 500);
   const routeCache = new TtlCache<RawRoute[]>(60_000, 200);
+  const spots = new TtlCache<Place | null>(10 * 60_000, 500);
 
   /** One Photon search; [bbox] keeps it inside that box. */
   async function photon(query: string, near: LatLng | null, lang: string, bbox?: readonly number[]) {
@@ -536,25 +551,69 @@ export function osmProvider(config: { photonUrl: string; osrmUrl: string }): Geo
       return null;
     },
 
-    async routes(from, to) {
-      const key = [from.lat, from.lng, to.lat, to.lng].map((n) => n.toFixed(4)).join('|');
+    async spotAt(at, lang) {
+      // ~10 m: taps on the same shop share one lookup.
+      const key = [at.lat.toFixed(4), at.lng.toFixed(4), lang].join('|');
+      const cached = spots.get(key);
+      if (cached !== undefined) return cached;
+      const url = new URL('/reverse', config.photonUrl);
+      url.searchParams.set('lat', at.lat.toFixed(5));
+      url.searchParams.set('lon', at.lng.toFixed(5));
+      url.searchParams.set('radius', '1');
+      url.searchParams.set('limit', '10');
+      url.searchParams.set('lang', lang);
+      const json = (await getJson(url.toString())) as { features?: PhotonFeature[] };
+      const found = photonPlaces(json.features ?? [])
+        .map((p) => ({ place: p, m: distanceMeters(at.lat, at.lng, p.lat!, p.lng!) }))
+        .sort((a, b) => a.m - b.m);
+      const nearest = found[0];
+      let spot: Place | null = null;
+      if (nearest && nearest.m <= SPOT_NAME_M) {
+        spot = { ...toPlace(nearest.place), distanceM: Math.round(nearest.m) };
+      } else if (nearest) {
+        // Nothing named right here: say what it is near.
+        spot = {
+          id: `X${at.lat.toFixed(6)},${at.lng.toFixed(6)}`,
+          name: '',
+          address: `Near ${nearest.place.name}`,
+          lat: at.lat,
+          lng: at.lng,
+          kind: 'pin',
+          distanceM: Math.round(nearest.m),
+        };
+      }
+      spots.set(key, spot);
+      return spot;
+    },
+
+    async routes(from, to, heading) {
+      const h = heading == null || !Number.isFinite(heading) ? null : Math.round(((heading % 360) + 360) % 360);
+      // The heading in steps of 10 degrees: the same way for small changes.
+      const key = [from.lat, from.lng, to.lat, to.lng].map((n) => n.toFixed(4)).join('|') + `|${h == null ? '' : Math.round(h / 10) % 36}`;
       const cached = routeCache.get(key);
       if (cached) return cached;
       const coords = `${from.lng},${from.lat};${to.lng},${to.lat}`;
-      const url = new URL(`/route/v1/driving/${coords}`, config.osrmUrl);
-      url.searchParams.set('alternatives', '3');
-      url.searchParams.set('overview', 'full');
-      url.searchParams.set('geometries', 'polyline6');
-      url.searchParams.set('steps', 'true'); // needed for the road names
-      const json = (await getJson(url.toString())) as {
-        code?: string;
-        routes?: {
-          distance: number;
-          duration: number;
-          geometry: string;
-          legs?: { summary?: string; steps?: OsrmStep[] }[];
-        }[];
+      const ask = (withHeading: boolean) => {
+        const url = new URL(`/route/v1/driving/${coords}`, config.osrmUrl);
+        url.searchParams.set('alternatives', '3');
+        url.searchParams.set('overview', 'full');
+        url.searchParams.set('geometries', 'polyline6');
+        url.searchParams.set('steps', 'true'); // needed for the road names
+        // Start in the car's direction (only the start: the end is free).
+        if (withHeading && h != null) url.searchParams.set('bearings', `${h},${HEADING_RANGE};`);
+        return getJson(url.toString()) as Promise<{
+          code?: string;
+          routes?: {
+            distance: number;
+            duration: number;
+            geometry: string;
+            legs?: { summary?: string; steps?: OsrmStep[] }[];
+          }[];
+        }>;
       };
+      let json = await ask(true);
+      // No road near the car goes that way (a car park, a GPS jump): any way.
+      if (h != null && (json.code === 'NoSegment' || json.code === 'NoRoute')) json = await ask(false);
       if (json.code === 'NoRoute' || json.code === 'NoSegment') return [];
       if (json.code !== 'Ok' || !json.routes) throw unavailable();
       const routes = json.routes.map((r) => ({
@@ -760,7 +819,9 @@ export function googleProvider(
       };
     },
 
-    routes: (from, to) => fallback.routes(from, to),
+    // Google charges for this; OpenStreetMap names a spot well enough.
+    spotAt: (at, lang) => fallback.spotAt(at, lang),
+    routes: (from, to, heading) => fallback.routes(from, to, heading),
   };
 }
 
@@ -914,8 +975,9 @@ export async function planRoutes(
   provider: GeoProvider,
   from: LatLng,
   to: LatLng,
+  heading?: number,
 ): Promise<RoutePlan> {
-  const raw = await provider.routes(from, to);
+  const raw = await provider.routes(from, to, heading);
   if (raw.length === 0) {
     throw new ApiError(404, 'no_route', 'No driving route was found to this place.');
   }

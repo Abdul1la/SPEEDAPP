@@ -367,12 +367,13 @@ void main() {
         home: Builder(
           builder: (context) => Scaffold(
             body: TextButton(
-              onPressed: () async => picked = await Navigator.push<Place>(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => SearchScreen(app: app, storage: storage),
-                ),
-              ),
+              onPressed: () async =>
+                  picked = (await Navigator.push<PlaceChoice>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => SearchScreen(app: app, storage: storage),
+                    ),
+                  ))?.place,
               child: const Text('open'),
             ),
           ),
@@ -439,12 +440,13 @@ void main() {
         home: Builder(
           builder: (context) => Scaffold(
             body: TextButton(
-              onPressed: () async => picked = await Navigator.push<Place>(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => SearchScreen(app: app, storage: storage),
-                ),
-              ),
+              onPressed: () async =>
+                  picked = (await Navigator.push<PlaceChoice>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => SearchScreen(app: app, storage: storage),
+                    ),
+                  ))?.place,
               child: const Text('open'),
             ),
           ),
@@ -522,12 +524,13 @@ void main() {
         home: Builder(
           builder: (context) => Scaffold(
             body: TextButton(
-              onPressed: () async => picked = await Navigator.push<Place>(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => SearchScreen(app: app, storage: storage),
-                ),
-              ),
+              onPressed: () async =>
+                  picked = (await Navigator.push<PlaceChoice>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => SearchScreen(app: app, storage: storage),
+                    ),
+                  ))?.place,
               child: const Text('open'),
             ),
           ),
@@ -603,7 +606,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text('To Erbil'), findsOneWidget);
-    expect(find.text('Fastest'), findsOneWidget);
+    // The first way is the best; it is also the fastest and the shortest.
+    expect(find.text('Best'), findsOneWidget);
+    expect(find.text('Fastest · Shortest'), findsOneWidget);
     expect(find.textContaining('3 min'), findsOneWidget);
     expect(find.text('1 camera'), findsOneWidget);
     await tester.ensureVisible(find.text('via Ring Road'));

@@ -133,27 +133,81 @@ class AlertEngine {
   static const double _minSpeedForGpsHeading = 1.5; // m/s
   static const double _courseFixDistance = 15; // m
 
+  // ---- Points beside our road -------------------------------------------
+  // A camera on a main road next to the side road we drive on is almost
+  // straight ahead too, but it isn't on our road. When the last stretch
+  // we drove was straight, the road goes on that way: a point too far to
+  // the side of that line is on another road and doesn't warn. On a bend
+  // (or just after a turn) we can't tell, and every point ahead warns.
+
+  /// How much straight driving shows the line of our road.
+  static const double straightTrailM = 150;
+
+  /// The most that straight driving may wobble off a straight line (GPS
+  /// noise, changing lanes). More, and we are on a bend.
+  static const double straightWobbleM = 5;
+
+  /// Turned more than this away from the straight line (degrees): the
+  /// road bends here, so where it goes next is unknown.
+  static const double straightTurnDeg = 6;
+
+  /// Farther than this to the side of our road's line: another road. The
+  /// server counts a point as on a route up to 35 m from its line; this is
+  /// measured from the car's own line, so a little less.
+  static const double sideM = 30;
+
+  /// More room to the side for points far ahead (the road may bend a
+  /// little, and the line's direction is only so exact): per meter ahead.
+  /// (A road 50 m beside ours is told apart up to 500 m ahead.)
+  static const double sideSlope = 0.04;
+
+  /// Only points up to this far ahead are judged this way.
+  static const double besideRange = 600;
+
+  static const double _trailStepM = 10;
+
+  /// Moving farther than this between two readings is a GPS jump (or a
+  /// test drive starting somewhere else): the trail starts again.
+  static const double _jumpM = 100;
+
   final Map<String, _PointState> _states = {};
   double? _course;
   double? _anchorLat;
   double? _anchorLng;
+  final List<({double lat, double lng})> _trail = [];
+  double? _roadBearing;
 
   /// Our current direction of travel, if known.
   double? get course => _course;
+
+  /// The direction of the straight road we are on, or null (on a bend,
+  /// after a turn, or before [straightTrailM] of driving).
+  double? get roadBearing => _roadBearing;
 
   void reset() {
     _states.clear();
     _course = null;
     _anchorLat = null;
     _anchorLng = null;
+    _trail.clear();
+    _roadBearing = null;
   }
 
+  /// Checks every point against a new GPS reading.
+  ///
+  /// [onRoute]: while driving a route (and on its line), says whether a
+  /// point is on the route. Points that aren't don't warn: they are on
+  /// another road (a main road beside the side road the route takes).
+  /// Without it, points beside a straight road are left out (see
+  /// [sideM]).
   AlertResult update(
     DriveSample s,
     Iterable<SpeedPoint> points,
-    AppSettings settings,
-  ) {
+    AppSettings settings, {
+    bool Function(SpeedPoint p)? onRoute,
+  }) {
     _updateCourse(s);
+    _updateTrail(s);
 
     final events = <AlertEvent>[];
     final moving = s.speedKmh >= minWarnSpeedKmh;
@@ -205,6 +259,7 @@ class AlertEngine {
 
       final ahead = offAngle == null || offAngle <= aheadAngle;
       if (!ahead || !_directionMatches(p)) continue;
+      if (!_onMyRoad(s, p, d, onRoute)) continue;
 
       final crossed = thresholds.where((t) => d <= t).toList();
       if (crossed.isEmpty) continue;
@@ -260,6 +315,7 @@ class AlertEngine {
     DriveSample s,
     Iterable<SpeedPoint> points, {
     double maxDistance = 10000,
+    bool Function(SpeedPoint p)? onRoute,
   }) {
     final c = _course;
     SpeedPoint? best;
@@ -277,6 +333,7 @@ class AlertEngine {
       }
       if (_states[p.id]?.passed ?? false) continue;
       if (!_directionMatches(p)) continue;
+      if (!_onMyRoad(s, p, d, onRoute)) continue;
       best = p;
       bestD = d;
     }
@@ -328,6 +385,80 @@ class AlertEngine {
     final c = _course;
     if (c == null || d < closeRange) return null;
     return angleDifference(c, bearingDegrees(s.lat, s.lng, p.lat, p.lng));
+  }
+
+  /// Is [p] ([d] meters away) on the road we drive on? With a route: what
+  /// [onRoute] says. Without: yes, unless it is beside our straight road.
+  bool _onMyRoad(
+    DriveSample s,
+    SpeedPoint p,
+    double d,
+    bool Function(SpeedPoint p)? onRoute,
+  ) => onRoute != null ? onRoute(p) : !_besideMyRoad(s, p, d);
+
+  /// True if [p] is ahead of us but too far to the side of our straight
+  /// road to be on it (a main road or a street beside ours).
+  bool _besideMyRoad(DriveSample s, SpeedPoint p, double d) {
+    final road = _roadBearing;
+    if (road == null) return false;
+    final off =
+        angleDifference(road, bearingDegrees(s.lat, s.lng, p.lat, p.lng)) *
+        math.pi /
+        180;
+    final along = d * math.cos(off);
+    if (along <= 0 || along > besideRange) return false;
+    final across = d * math.sin(off);
+    return across > sideM + along * sideSlope;
+  }
+
+  /// Remembers our last [straightTrailM] of driving (a spot every 10 m)
+  /// and works out whether it was a straight line.
+  void _updateTrail(DriveSample s) {
+    if (s.stationary) return;
+    if (_trail.isNotEmpty) {
+      final last = _trail.last;
+      final moved = distanceMeters(last.lat, last.lng, s.lat, s.lng);
+      if (moved > _jumpM) {
+        _trail.clear();
+      } else if (moved < _trailStepM) {
+        return;
+      }
+    }
+    _trail.add((lat: s.lat, lng: s.lng));
+    final now = _trail.last;
+    while (_trail.length > 2 &&
+        distanceMeters(_trail[1].lat, _trail[1].lng, now.lat, now.lng) >=
+            straightTrailM) {
+      _trail.removeAt(0);
+    }
+    _roadBearing = _straightBearing();
+  }
+
+  /// The direction of the trail if it is one straight line, else null.
+  double? _straightBearing() {
+    if (_trail.length < 3) return null;
+    final a = _trail.first;
+    final b = _trail.last;
+    final chord = distanceMeters(a.lat, a.lng, b.lat, b.lng);
+    if (chord < straightTrailM * 0.8) return null;
+    // Every spot near the line from the first to the last (in meters, on
+    // a flat map around the first: fine for a few hundred meters).
+    final k = math.cos(a.lat * math.pi / 180);
+    const m = 111320.0;
+    final ex = (b.lng - a.lng) * m * k;
+    final ey = (b.lat - a.lat) * m;
+    for (final q in _trail) {
+      final vx = (q.lng - a.lng) * m * k;
+      final vy = (q.lat - a.lat) * m;
+      if ((vx * ey - vy * ex).abs() / chord > straightWobbleM) return null;
+    }
+    final bearing = bearingDegrees(a.lat, a.lng, b.lat, b.lng);
+    // Starting to turn (into a bend, or at a junction).
+    final c = _course;
+    if (c != null && angleDifference(c, bearing) > straightTurnDeg) {
+      return null;
+    }
+    return bearing;
   }
 
   bool _directionMatches(SpeedPoint p) {

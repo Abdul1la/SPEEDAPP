@@ -6,6 +6,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'models/app_settings.dart';
 import 'models/custom_sound.dart';
 import 'models/route_plan.dart';
+import 'models/route_rank.dart';
 import 'models/speed_point.dart';
 import 'services/alert_engine.dart';
 import 'services/api_client.dart';
@@ -214,14 +215,15 @@ class AppController extends ChangeNotifier implements SyncHost {
     _position = s;
     _updateRouteProgress(s);
     final all = mapPoints;
-    final result = _engine.update(s, all, _settings);
+    final onRoute = _onRouteFilter;
+    final result = _engine.update(s, all, _settings, onRoute: onRoute);
     // Standing still right at a point (parked there, or where it was
     // added): no "0 m" warning that never goes away.
     final a = result.active;
     _active = a != null && s.stationary && a.distance < AlertEngine.closeRange
         ? null
         : a;
-    _next = _engine.nextAhead(s, all);
+    _next = _engine.nextAhead(s, all, onRoute: onRoute);
     result.events.forEach(voice.announce);
     if (!isSimulating) {
       sync.positionChanged(s.lat, s.lng);
@@ -659,7 +661,8 @@ class AppController extends ChangeNotifier implements SyncHost {
   /// Where the driver is going (while choosing or driving a route).
   Place? get destination => _destination;
 
-  /// The ways to drive there, fastest first.
+  /// The ways to drive there, best first: fast, few turns and short
+  /// together (see [rankRoutes]).
   List<RouteOption> get routeOptions => _routeOptions;
   int get selectedRoute => _selectedRoute;
   RouteOption? get route =>
@@ -680,10 +683,12 @@ class AppController extends ChangeNotifier implements SyncHost {
     return (r.durationS * m / r.distanceM).round();
   }
 
-  /// More than [offRouteM] away from the route for [offRouteAfter].
+  /// More than [offRouteM] away from the route for [offRouteAfter]: soon
+  /// after a wrong turn (a side road starts about 50 m from the route's
+  /// line), but not for a GPS jump.
   bool get offRoute => _offRoute;
-  static const offRouteM = 80.0;
-  static const offRouteAfter = Duration(seconds: 10);
+  static const offRouteM = 50.0;
+  static const offRouteAfter = Duration(seconds: 5);
   static const arrivedM = 40.0;
 
   /// Looking for a new way to the destination (after leaving the route).
@@ -691,7 +696,11 @@ class AppController extends ChangeNotifier implements SyncHost {
 
   /// After leaving the route, a new one is looked for at most this often
   /// (it may fail without internet, or lead past where we are).
-  static const rerouteEvery = Duration(seconds: 30);
+  static const rerouteEvery = Duration(seconds: 15);
+
+  /// Driving at least this fast, new routes start the way the car is
+  /// going (no turning round); slower, any way (it can turn round easily).
+  static const headingKmh = 10.0;
 
   /// Slower than this (parked at a petrol station off the road) no new
   /// route is looked for yet.
@@ -722,6 +731,37 @@ class AppController extends ChangeNotifier implements SyncHost {
     return place.locatedAt(await _api.place(place.id, session: session));
   }
 
+  /// Name of a spot on the map that has none (nothing known there, or no
+  /// internet).
+  static const droppedPinName = 'Dropped pin';
+
+  /// How long [placeAt] waits for the server to name a spot.
+  static const placeAtTimeout = Duration(seconds: 5);
+
+  /// A spot tapped on the map, as a place to drive to: named after what is
+  /// there (a shop, a street...) when the server knows, else
+  /// [droppedPinName]. Always exactly at ([lat], [lng]); never throws.
+  Future<Place> placeAt(double lat, double lng) async {
+    Place? found;
+    try {
+      await sync.ensureAccount();
+      found = await _api.placeAt(lat, lng).timeout(placeAtTimeout);
+    } on ApiException {
+      // Offline, or an older server without this lookup: a plain pin.
+    } on TimeoutException {
+      // Slow server: a plain pin rather than a long wait.
+    }
+    final named = found != null && found.name.isNotEmpty;
+    return Place(
+      id: 'pin:${lat.toStringAsFixed(6)},${lng.toStringAsFixed(6)}',
+      name: named ? found.name : droppedPinName,
+      address: found?.address ?? '',
+      lat: lat,
+      lng: lng,
+      kind: named ? found.kind : 'pin',
+    );
+  }
+
   /// Gets the ways to drive from here to [to]. Throws [ApiException] when
   /// offline, without GPS, or when no road leads there.
   Future<void> planRoute(Place to) async {
@@ -729,18 +769,26 @@ class AppController extends ChangeNotifier implements SyncHost {
     _applyRoutes(to, options, points);
   }
 
-  /// The ways from here to [to], and the cameras on them.
+  /// The ways from here to [to] (best first, see [rankRoutes]), and the
+  /// cameras on them.
   Future<(List<RouteOption>, List<SpeedPoint>)> _findRoutes(Place to) async {
     final from = livePosition ?? _position;
     if (from == null) {
       throw const ApiException(0, 'no_gps', 'Waiting for your GPS position…');
     }
     await sync.ensureAccount();
-    final json = await _api.routes(from.lat, from.lng, to.lat, to.lng);
-    final options = [
+    final heading = from.speedKmh >= headingKmh ? course : null;
+    final json = await _api.routes(
+      from.lat,
+      from.lng,
+      to.lat,
+      to.lng,
+      heading: heading,
+    );
+    final options = rankRoutes([
       for (final r in (json['routes'] as List).cast<Map<String, dynamic>>())
         RouteOption.fromJson(r),
-    ];
+    ]);
     final points = [
       for (final p in (json['points'] as List).cast<Map<String, dynamic>>())
         SpeedPoint.fromServer(p),
@@ -797,7 +845,7 @@ class AppController extends ChangeNotifier implements SyncHost {
   }
 
   /// Plans the route again from here to the same destination (after
-  /// leaving it): the fastest way now, back to the road or another way.
+  /// leaving it): the best way now, back to the road or another way.
   /// Returns false if it was ended (or another one chosen) meanwhile, or a
   /// new route is already being looked for. Throws [ApiException] (no
   /// internet, no road).
@@ -860,10 +908,46 @@ class AppController extends ChangeNotifier implements SyncHost {
     }
   }
 
+  /// While driving a route and on its line: which points are on the route.
+  /// The others (more than [onRouteM] from its line) are on another road,
+  /// such as a main road beside the side road the route takes, and don't
+  /// warn. Null when the car isn't on the route's line (it may be on that
+  /// main road after all): then every point on the car's road warns.
+  bool Function(SpeedPoint p)? get _onRouteFilter {
+    final r = route;
+    final carOff = _carOffRouteM;
+    if (!_routeActive || _offRoute || r == null || r.path.length < 2) {
+      return null;
+    }
+    if (carOff == null || carOff > carOnRouteM) return null;
+    if (!identical(r, _onRouteOf)) {
+      _onRouteOf = r;
+      _onRouteCache.clear();
+    }
+    return (p) => _onRouteCache['${p.id}@${p.lat},${p.lng}'] ??= r.isNear(
+      p.lat,
+      p.lng,
+      onRouteM,
+    );
+  }
+
+  /// A point up to this far from the route's line is on the route (the
+  /// server counts the cameras on a route the same way).
+  static const onRouteM = 35.0;
+
+  /// The car is on the route's line up to this far from it (GPS error).
+  static const carOnRouteM = 20.0;
+
+  /// How far the car is from the route's line now.
+  double? _carOffRouteM;
+  RouteOption? _onRouteOf;
+  final Map<String, bool> _onRouteCache = {};
+
   void _updateRouteProgress(DriveSample s) {
     final r = route;
     if (!_routeActive || r == null) return;
     final progress = r.progress(s.lat, s.lng, hint: _routeHint);
+    _carOffRouteM = progress.offRouteM;
     _routeHint = progress.index;
     _remainingM = progress.remainingM;
     final dest = _destination;

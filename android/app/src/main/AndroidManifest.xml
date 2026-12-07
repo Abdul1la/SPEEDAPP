@@ -60,5 +60,8 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <!-- Lets the app see Google Play services, to tell whether Google's map can be
+             shown here (MainActivity). Car screens without it get OpenStreetMap. -->
+        <package android:name="com.google.android.gms" />
     </queries>
 </manifest>
