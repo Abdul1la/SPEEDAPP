@@ -2,18 +2,21 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_controller.dart';
+import 'map/map_engine.dart';
 import 'map/map_styles.dart';
 import 'screens/map_screen.dart';
 import 'theme/app_theme.dart';
 import 'utils/layout.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Phones stay upright (held, or mounted upright in the car). Tablets turn
   // any way: the screens adapt to the window (see Layout).
   if (!Layout.isTablet(_screenSize())) {
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
   }
+  // Google's map or ours (car screens without Google Play services).
+  await MapEngine.check();
   final app = AppController();
   runApp(SpeedAlertApp(app: app));
   app.init();

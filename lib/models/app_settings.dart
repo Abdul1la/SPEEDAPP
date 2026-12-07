@@ -13,6 +13,20 @@ enum MapLook {
   final String label;
 }
 
+/// Who draws the map. Google's map on Android needs Google Play services;
+/// car screens such as BYD's often have none, and Google's map then stays
+/// empty, so the app draws the map itself from OpenStreetMap there.
+enum MapSource {
+  /// Google where it works, OpenStreetMap where Google Play services are
+  /// missing (see `MapEngine`).
+  auto('Automatic'),
+  google('Google'),
+  openStreetMap('OpenStreetMap');
+
+  const MapSource(this.label);
+  final String label;
+}
+
 class AppSettings {
   const AppSettings({
     this.cameraDistances = const [500, 300, 200, 100],
@@ -22,6 +36,7 @@ class AppSettings {
     this.muted = false,
     this.keepScreenOn = true,
     this.mapLook = MapLook.auto,
+    this.mapSource = MapSource.auto,
     this.sounds = const {},
     this.repeats = const {},
     this.sharePoints = true,
@@ -43,6 +58,10 @@ class AppSettings {
   final bool muted;
   final bool keepScreenOn;
   final MapLook mapLook;
+
+  /// Kept on this device only (not in the backup): a phone's choice must
+  /// not give the car screen a map it can't show.
+  final MapSource mapSource;
 
   /// Sounds you picked, by slot name: "camera" (every camera distance),
   /// "camera_300" (one distance), "bump", "bump_100", "over_speed".
@@ -116,6 +135,7 @@ class AppSettings {
     bool? muted,
     bool? keepScreenOn,
     MapLook? mapLook,
+    MapSource? mapSource,
     Map<String, CustomSound>? sounds,
     Map<String, int>? repeats,
     bool? sharePoints,
@@ -131,6 +151,7 @@ class AppSettings {
       muted: muted ?? this.muted,
       keepScreenOn: keepScreenOn ?? this.keepScreenOn,
       mapLook: mapLook ?? this.mapLook,
+      mapSource: mapSource ?? this.mapSource,
       sounds: sounds ?? this.sounds,
       repeats: repeats ?? this.repeats,
       sharePoints: sharePoints ?? this.sharePoints,
@@ -143,12 +164,13 @@ class AppSettings {
   Map<String, dynamic> toJson() => {
     ...toBackupJson(),
     'muted': muted,
+    'mapSource': mapSource.name,
     'sounds': {for (final e in sounds.entries) e.key: e.value.toJson()},
   };
 
   /// What is backed up to the account. Sound files stay on the phone, so
   /// their settings aren't included, and neither is mute (a new phone
-  /// should never start silent).
+  /// should never start silent) or the map source (see [mapSource]).
   Map<String, dynamic> toBackupJson() => {
     'cameraDistances': cameraDistances,
     'bumpDistances': bumpDistances,
@@ -165,9 +187,13 @@ class AppSettings {
   };
 
   /// Settings restored from a backup, keeping this phone's own sounds.
-  AppSettings restoredFrom(Map<String, dynamic> backup) => AppSettings.fromJson(
-    {...backup, 'muted': muted, 'sounds': toJson()['sounds']},
-  );
+  AppSettings restoredFrom(Map<String, dynamic> backup) =>
+      AppSettings.fromJson({
+        ...backup,
+        'muted': muted,
+        'sounds': toJson()['sounds'],
+        'mapSource': mapSource.name,
+      });
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
     const d = AppSettings();
@@ -231,6 +257,10 @@ class AppSettings {
       mapLook: MapLook.values.firstWhere(
         (m) => m.name == json['mapLook'],
         orElse: () => d.mapLook,
+      ),
+      mapSource: MapSource.values.firstWhere(
+        (m) => m.name == json['mapSource'],
+        orElse: () => d.mapSource,
       ),
     );
   }

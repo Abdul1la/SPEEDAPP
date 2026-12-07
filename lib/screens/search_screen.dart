@@ -14,9 +14,13 @@ import '../utils/geo.dart';
 import '../utils/layout.dart';
 import '../widgets/ui.dart';
 
+/// A place picked in search. [go]: its Go button (start the best route
+/// right away) rather than the place itself (first show the routes).
+typedef PlaceChoice = ({Place place, bool go});
+
 /// Opens place search. Returns the chosen place, or null.
-Future<Place?> showPlaceSearch(BuildContext context, AppController app) =>
-    Navigator.push<Place>(
+Future<PlaceChoice?> showPlaceSearch(BuildContext context, AppController app) =>
+    Navigator.push<PlaceChoice>(
       context,
       MaterialPageRoute(
         fullscreenDialog: true,
@@ -233,7 +237,8 @@ class _SearchScreenState extends State<SearchScreen> {
     m.showSnackBar(bar);
   }
 
-  Future<void> _pick(Place place) async {
+  /// [go]: the place's Go button (start the best route right away).
+  Future<void> _pick(Place place, {bool go = false}) async {
     if (_resolving != null) return;
     var picked = place;
     if (!place.located) {
@@ -260,7 +265,7 @@ class _SearchScreenState extends State<SearchScreen> {
       ..._recent.where((r) => r.id != picked.id),
     ].take(_maxRecent).toList();
     unawaited(_storage.saveRecentPlaces(recent).catchError((_) {}));
-    if (mounted) Navigator.pop(context, picked);
+    if (mounted) Navigator.pop<PlaceChoice>(context, (place: picked, go: go));
   }
 
   /// Clears the recent places, with a way to undo it.
@@ -331,6 +336,7 @@ class _SearchScreenState extends State<SearchScreen> {
             busy: _resolving == places[i].id,
             from: from,
             onTap: () => _pick(places[i]),
+            onGo: () => _pick(places[i], go: true),
           ),
         ],
       ],
@@ -776,6 +782,7 @@ class _PlaceRow extends StatelessWidget {
     required this.place,
     required this.recent,
     required this.onTap,
+    this.onGo,
     this.busy = false,
     this.from,
   });
@@ -788,6 +795,9 @@ class _PlaceRow extends StatelessWidget {
   final Place place;
   final bool recent;
   final VoidCallback onTap;
+
+  /// Go: start the best route there right away.
+  final VoidCallback? onGo;
 
   /// Looking up where it is (shows a spinner).
   final bool busy;
@@ -871,6 +881,26 @@ class _PlaceRow extends StatelessWidget {
                 ),
               ),
             ],
+            if (onGo case final go? when !busy) ...[
+              const SizedBox(width: Space.md),
+              Semantics(
+                // Its own button for screen readers, not part of the row.
+                container: true,
+                button: true,
+                label: 'Go to ${place.name}',
+                excludeSemantics: true,
+                child: FilledButton.icon(
+                  onPressed: go,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(64, 40),
+                    padding: const EdgeInsets.symmetric(horizontal: Space.md),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  icon: const Icon(Icons.navigation_rounded, size: 18),
+                  label: const Text('Go'),
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -948,6 +978,7 @@ String details(Place place) => [
 
 /// An icon for a kind of place (city, road, mall, fuel station...).
 IconData placeIcon(String kind) => switch (kind) {
+  'pin' => Icons.push_pin_rounded,
   'city' ||
   'town' ||
   'village' ||
@@ -989,6 +1020,7 @@ IconData placeIcon(String kind) => switch (kind) {
 
 /// "City", "Mall", "Fuel station"... for a kind of place.
 String placeKindLabel(String kind) => switch (kind) {
+  'pin' => 'Spot on the map',
   'city' => 'City',
   'town' => 'Town',
   'village' || 'hamlet' => 'Village',

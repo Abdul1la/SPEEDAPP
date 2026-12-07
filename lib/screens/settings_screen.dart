@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_controller.dart';
+import '../map/google_tiles.dart';
+import '../map/map_engine.dart';
 import '../models/app_settings.dart';
 import '../models/custom_sound.dart';
 import '../models/speed_point.dart';
@@ -249,7 +251,13 @@ String _summary(SettingsSection section, AppController app) {
         MapLook.dark => 'Dark map',
         MapLook.standard => 'Google map',
       };
-      return '$look · ${s.keepScreenOn ? 'screen stays on' : 'screen may sleep'}';
+      final drawn = MapEngine.drawsMapItself(s.mapSource);
+      final googlePictures =
+          MapEngine.tilesFor(s.mapSource) == MapTiles.google &&
+          GoogleTiles.status.value != GoogleTilesStatus.refused &&
+          GoogleTiles.hasKey;
+      final osm = drawn && !googlePictures ? ' · OpenStreetMap' : '';
+      return '$look$osm · ${s.keepScreenOn ? 'screen stays on' : 'screen may sleep'}';
     case SettingsSection.radar:
       return s.findRadar ? 'Found automatically from slowdowns' : 'Off';
     case SettingsSection.points:
@@ -636,6 +644,26 @@ class _SectionPage extends StatelessWidget {
               ),
             ],
           ),
+          ValueListenableBuilder(
+            valueListenable: GoogleTiles.status,
+            builder: (context, _, _) => _Group(
+              title: 'Map source',
+              footer: mapSourceNote(s.mapSource),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(Space.lg),
+                  child: SegmentedControl<MapSource>(
+                    segments: [
+                      for (final source in MapSource.values)
+                        Segment(source, source.label),
+                    ],
+                    value: s.mapSource,
+                    onChanged: (v) => set(s.copyWith(mapSource: v)),
+                  ),
+                ),
+              ],
+            ),
+          ),
           _Group(
             title: 'Screen',
             children: [
@@ -725,6 +753,36 @@ class _About extends StatelessWidget {
 // ---- Building blocks -------------------------------------------------------
 
 /// A titled group of rows in one card (like an iOS inset-grouped list).
+/// What Settings says under "Map source": which map this screen shows,
+/// and what to turn on when Google refuses its map pictures.
+@visibleForTesting
+String mapSourceNote(MapSource source) {
+  if (source == MapSource.openStreetMap) {
+    return 'OpenStreetMap: a free map, drawn by the app itself.';
+  }
+  if (!MapEngine.drawsMapItself(source)) {
+    return 'Google Maps. If the map stays empty on this screen, choose '
+        'Google: the app then draws Google\'s map itself.';
+  }
+  final why = MapEngine.googleWorks
+      ? ''
+      : 'This screen has no Google Play services, so the app draws '
+            'Google\'s map itself. ';
+  final state = switch (GoogleTiles.status.value) {
+    GoogleTilesStatus.working => 'Google\'s map pictures are working.',
+    GoogleTilesStatus.untried => 'Google\'s map shows once the map opens.',
+    GoogleTilesStatus.noKey =>
+      'This app has no Google key, so OpenStreetMap is shown.',
+    GoogleTilesStatus.refused =>
+      'Google refused its map pictures, so OpenStreetMap is shown for now. '
+          'To fix: in Google Cloud Console, turn on billing and the '
+          '"Map Tiles API" for the app\'s key. The app asks Google again '
+          'every few minutes.'
+          '${GoogleTiles.refusal == null ? '' : '\n${GoogleTiles.refusal}'}',
+  };
+  return '$why$state';
+}
+
 class _Group extends StatelessWidget {
   const _Group({required this.children, this.title, this.footer});
   final String? title;

@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 
 import '../app_controller.dart';
 import '../models/route_plan.dart';
+import '../models/route_rank.dart';
 import '../services/alert_engine.dart';
 import '../theme/app_theme.dart';
 import '../utils/geo.dart';
 import '../utils/layout.dart';
 import '../widgets/hud.dart';
+import '../widgets/nav_banner.dart';
 import '../widgets/route_sheet.dart';
 import '../widgets/ui.dart';
 import 'search_screen.dart';
@@ -68,7 +70,12 @@ class RouteDetailsScreen extends StatelessWidget {
         children: [
           _PlaceCard(place: dest, from: app.position),
           const SectionLabel('The trip'),
-          _TripCard(route: route, fastest: index == 0 && options.length > 1),
+          _TripCard(
+            route: route,
+            best: index == 0 && options.length > 1,
+            tags: routeTags(options, index),
+            showTurns: options.every((o) => o.steps.isNotEmpty),
+          ),
           SectionLabel(
             stops.isEmpty ? 'On the way' : 'On the way · ${stops.length}',
           ),
@@ -196,9 +203,20 @@ class _PlaceCard extends StatelessWidget {
 
 /// Time, distance, arrival, roads, and what's on the way in numbers.
 class _TripCard extends StatelessWidget {
-  const _TripCard({required this.route, required this.fastest});
+  const _TripCard({
+    required this.route,
+    required this.best,
+    required this.tags,
+    required this.showTurns,
+  });
   final RouteOption route;
-  final bool fastest;
+
+  /// The way the app suggests (see [rankRoutes]).
+  final bool best;
+
+  /// What this way is best at among the ways.
+  final Set<RouteTag> tags;
+  final bool showTurns;
 
   @override
   Widget build(BuildContext context) {
@@ -234,9 +252,9 @@ class _TripCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              if (fastest)
+              if (best)
                 Text(
-                  'Fastest',
+                  'Best',
                   style: TextStyle(
                     color: p.success,
                     fontWeight: FontWeight.w700,
@@ -245,9 +263,24 @@ class _TripCard extends StatelessWidget {
                 ),
             ],
           ),
+          if (tags.isNotEmpty) ...[
+            const SizedBox(height: Space.xs),
+            Text(
+              tags.map((t) => t.label).join(' · '),
+              style: TextStyle(
+                color: p.success,
+                fontWeight: FontWeight.w600,
+                fontSize: 14,
+              ),
+            ),
+          ],
           const SizedBox(height: Space.xs),
           Text(
-            'Arrive at about $hh:$mm · average ${avgKmh.round()} km/h',
+            [
+              'Arrive at about $hh:$mm',
+              'average ${avgKmh.round()} km/h',
+              if (showTurns) turnsLabel(route.turns),
+            ].join(' · '),
             style: TextStyle(fontSize: 14, color: p.textSecondary),
           ),
           if (route.summary.isNotEmpty) ...[
@@ -385,43 +418,6 @@ class _StepRow extends StatelessWidget {
   const _StepRow({required this.step});
   final RouteStep step;
 
-  static IconData _icon(RouteStep s) {
-    final m = s.modifier;
-    switch (s.type) {
-      case 'depart':
-        return Icons.navigation_rounded;
-      case 'arrive':
-        return Icons.flag_rounded;
-      case 'roundabout':
-      case 'rotary':
-      case 'roundabout turn':
-        return m.contains('left')
-            ? Icons.roundabout_left
-            : Icons.roundabout_right;
-      case 'merge':
-        return Icons.merge_rounded;
-      case 'fork':
-        return m.contains('left')
-            ? Icons.fork_left_rounded
-            : Icons.fork_right_rounded;
-      case 'on ramp':
-      case 'off ramp':
-        return m.contains('left')
-            ? Icons.ramp_left_rounded
-            : Icons.ramp_right_rounded;
-    }
-    return switch (m) {
-      'left' => Icons.turn_left_rounded,
-      'right' => Icons.turn_right_rounded,
-      'slight left' => Icons.turn_slight_left_rounded,
-      'slight right' => Icons.turn_slight_right_rounded,
-      'sharp left' => Icons.turn_sharp_left_rounded,
-      'sharp right' => Icons.turn_sharp_right_rounded,
-      'uturn' => Icons.u_turn_left_rounded,
-      _ => Icons.straight_rounded,
-    };
-  }
-
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
@@ -436,7 +432,7 @@ class _StepRow extends StatelessWidget {
           IconTile(
             color: arrive ? p.success : p.primary,
             soft: true,
-            icon: _icon(step),
+            icon: stepIcon(step),
           ),
           const SizedBox(width: Space.md),
           Expanded(

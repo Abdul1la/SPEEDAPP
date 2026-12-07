@@ -55,6 +55,30 @@ export function geoRoutes({ db }: Deps, geo: GeoProvider): FastifyPluginAsync {
       },
     );
 
+    // What is at a spot tapped on the map (to name it as a destination).
+    // A fixed path: Fastify matches it before /places/:id.
+    app.get<{ Querystring: { lat: number; lng: number; lang?: string } }>(
+      '/places/at',
+      {
+        config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+        schema: {
+          querystring: {
+            type: 'object',
+            required: ['lat', 'lng'],
+            properties: {
+              lat: { type: 'number', minimum: -90, maximum: 90 },
+              lng: { type: 'number', minimum: -180, maximum: 180 },
+              lang: { type: 'string', enum: LANGS, default: 'en' },
+            },
+          },
+        },
+      },
+      async (request) => {
+        const { lat, lng, lang = 'en' } = request.query;
+        return { place: await geo.spotAt({ lat, lng }, lang) };
+      },
+    );
+
     // Where a search result is, for results that came without it (Google).
     app.get<{ Params: { id: string }; Querystring: { lang?: string; session?: string } }>(
       '/places/:id',
@@ -78,8 +102,9 @@ export function geoRoutes({ db }: Deps, geo: GeoProvider): FastifyPluginAsync {
       },
     );
 
-    // Ways to drive from `from` to `to`, fastest first.
-    app.get<{ Querystring: { from: string; to: string } }>(
+    // Ways to drive from `from` to `to`, fastest first. `heading`: the way
+    // the car is driving, so the ways start in that direction.
+    app.get<{ Querystring: { from: string; to: string; heading?: number } }>(
       '/routes',
       {
         config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
@@ -90,6 +115,7 @@ export function geoRoutes({ db }: Deps, geo: GeoProvider): FastifyPluginAsync {
             properties: {
               from: { type: 'string', maxLength: 60 },
               to: { type: 'string', maxLength: 60 },
+              heading: { type: 'number', minimum: 0, maximum: 360 },
             },
           },
         },
@@ -101,6 +127,7 @@ export function geoRoutes({ db }: Deps, geo: GeoProvider): FastifyPluginAsync {
           geo,
           parseLatLng(request.query.from, 'from'),
           parseLatLng(request.query.to, 'to'),
+          request.query.heading,
         ),
     );
   };
